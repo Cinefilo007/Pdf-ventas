@@ -5,8 +5,22 @@ categorías clickeable y formato editable, listo para compartir con el cliente e
 Google Docs y exportar a PDF.
 
 ```
-Excel  →  parser  →  búsqueda de imágenes  →  .docx  →  Google Docs  →  PDF
+                                        ┌→ .docx  →  Google Docs  →  PDF
+Excel  →  parser  →  búsqueda de fotos ─┼→ .html  →  tablet o teléfono
+                                        └→ .pdf
 ```
+
+## Los tres formatos
+
+| Formato | Cuándo usarlo |
+|---|---|
+| **.docx** | para que el cliente lo edite en Word o Google Docs, cambie fotos y exporte a PDF |
+| **.html** | para consultarlo en tablet o teléfono: un solo archivo, con buscador, se abre en cualquier navegador |
+| **.pdf** | para enviarlo o imprimirlo tal cual; conserva los enlaces del índice |
+
+Un `.docx` es por dentro un archivo zip. Si su tablet lo muestra como zip en
+vez de abrirlo, le falta una app que lo lea (Google Docs, Word o WPS Office);
+para verlo sin instalar nada, use el `.html` o el `.pdf`.
 
 ## Qué genera
 
@@ -31,20 +45,28 @@ pip install -r requirements.txt
 # 1. Sólo el documento, sin fotos. Rápido, para revisar el formato.
 python -m catalogo
 
-# 2. Con búsqueda automática de fotos (requiere las claves de API, ver abajo)
-python -m catalogo --imagenes
+# 2. Los tres formatos a la vez
+python -m catalogo --formato docx html pdf
 
-# 3. Todo y publicado en Drive, compartido con el cliente
+# 3. Con búsqueda automática de fotos (requiere las claves de API, ver abajo)
+python -m catalogo --imagenes --formato docx html
+
+# 4. Todo y publicado en Drive, compartido con el cliente
 python -m catalogo --imagenes --subir --compartir cliente@ejemplo.com
 ```
 
-El resultado queda en `datos/salida/Catalogo.docx`, junto a un
-`Catalogo.json` con los datos extraídos del Excel por si quiere revisarlos.
+El resultado queda en `datos/salida/`, junto a un `Catalogo.json` con los datos
+extraídos del Excel por si quiere revisarlos.
+
+El PDF se genera con LibreOffice (`sudo apt install libreoffice-writer`). Si no
+lo tiene instalado, puede obtener el mismo PDF desde Google Docs con
+*Archivo › Descargar › Documento PDF*.
 
 ### Opciones útiles
 
 | Opción | Para qué |
 |---|---|
+| `--formato docx html pdf` | qué formatos generar (por defecto sólo `docx`) |
 | `--excel RUTA` | usar otra lista de precios |
 | `--limite 20` | procesar sólo 20 productos, para probar sin gastar cuota |
 | `--con-precios` | añadir las columnas de precio unitario y por bulto |
@@ -86,6 +108,8 @@ edite `configuracion/categorias.json` sin tocar el Excel:
 | `catalogo/modelos.py` | estructuras `Producto` y `Categoria` |
 | `catalogo/imagenes.py` | términos de búsqueda con Gemini, descarga y caché |
 | `catalogo/docx_builder.py` | maquetación del .docx |
+| `catalogo/html_builder.py` | página web autocontenida, con buscador |
+| `catalogo/pdf.py` | conversión a PDF con LibreOffice |
 | `catalogo/google_drive.py` | subida y conversión a Google Docs |
 | `catalogo/cli.py` | línea de comandos |
 

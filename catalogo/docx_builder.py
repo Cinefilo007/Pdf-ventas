@@ -262,6 +262,9 @@ class ConstructorCatalogo:
         self.hay_precio_mayor = (
             mostrar_precios and any(p.precio_unit_mayor is not None for p in productos)
         )
+        # Sin ninguna foto no tiene sentido reservar el alto de fila para ellas:
+        # duplicaría las páginas del documento con espacio en blanco.
+        self.hay_imagenes = any(p.imagen for p in productos)
         self.columnas = self._definir_columnas()
 
     def _definir_columnas(self) -> list["Columna"]:
@@ -544,7 +547,8 @@ class ConstructorCatalogo:
         for numero, producto in enumerate(categoria.productos):
             self._fila_producto(tabla, producto)
             _no_partir(tabla.rows[-1])
-            _altura_minima(tabla.rows[-1], Cm(self.ancho_imagen_cm + 0.3))
+            if self.hay_imagenes:
+                _altura_minima(tabla.rows[-1], Cm(self.ancho_imagen_cm + 0.3))
             if numero % 2 == 1:
                 for celda in tabla.rows[-1].cells:
                     _sombrear(celda, GRIS_HEX)

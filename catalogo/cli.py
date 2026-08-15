@@ -13,9 +13,11 @@ from datetime import date
 from pathlib import Path
 
 from .docx_builder import ConstructorCatalogo
+from .html_builder import construir_html
 from .imagenes import ConfiguracionImagenes, resolver_imagenes
 from .modelos import Producto
 from .parser_excel import agrupar_por_categoria, leer_productos
+from .pdf import convertir_a_pdf
 
 log = logging.getLogger("catalogo")
 
@@ -55,7 +57,13 @@ def construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--excel", default="datos/entrada/Precios_Tinito_Maturin.xlsx",
                         help="ruta del Excel de origen")
     parser.add_argument("--salida", default="datos/salida/Catalogo.docx",
-                        help="ruta del .docx a generar")
+                        help="ruta del archivo a generar (la extensión se ajusta "
+                             "a cada formato pedido)")
+    parser.add_argument("--formato", nargs="+", default=["docx"],
+                        choices=["docx", "html", "pdf"],
+                        help="formatos a generar: docx (editable en Word o Google "
+                             "Docs), html (se abre en cualquier tablet o teléfono), "
+                             "pdf (requiere LibreOffice instalado)")
     parser.add_argument("--titulo", default="Catálogo de Productos")
     parser.add_argument("--empresa", default="Distribuidora Tinito Maturín")
     parser.add_argument("--subtitulo", default="Listado general de productos")
@@ -133,24 +141,46 @@ def main(argv: list[str] | None = None) -> int:
         log.info("Imágenes — en caché: %(en_cache)d · descargadas: %(descargadas)d · "
                  "generadas: %(generadas)d · sin imagen: %(sin_imagen)d", resumen)
 
-    log.info("Construyendo el documento...")
-    constructor = ConstructorCatalogo(
-        categorias,
-        titulo=args.titulo,
-        empresa=args.empresa,
-        subtitulo=args.subtitulo,
-        fecha=date.today(),
-        mostrar_stock=args.con_stock,
-        mostrar_precios=args.con_precios,
-    )
-    ruta = constructor.construir(salida)
-    log.info("Documento generado: %s (%.1f MB)", ruta, ruta.stat().st_size / 1e6)
+    generados: dict[str, Path] = {}
+
+    if "docx" in args.formato or "pdf" in args.formato or args.subir:
+        log.info("Construyendo el documento de Word...")
+        constructor = ConstructorCatalogo(
+            categorias,
+            titulo=args.titulo,
+            empresa=args.empresa,
+            subtitulo=args.subtitulo,
+            fecha=date.today(),
+            mostrar_stock=args.con_stock,
+            mostrar_precios=args.con_precios,
+        )
+        generados["docx"] = constructor.construir(salida.with_suffix(".docx"))
+
+    if "html" in args.formato:
+        log.info("Construyendo la página web...")
+        generados["html"] = construir_html(
+            categorias,
+            salida.with_suffix(".html"),
+            titulo=args.titulo,
+            empresa=args.empresa,
+            subtitulo=args.subtitulo,
+            fecha=date.today(),
+        )
+
+    if "pdf" in args.formato:
+        try:
+            generados["pdf"] = convertir_a_pdf(generados["docx"])
+        except RuntimeError as error:
+            log.error("No se pudo generar el PDF: %s", error)
+
+    for formato, ruta in generados.items():
+        log.info("%-5s → %s (%.1f MB)", formato, ruta, ruta.stat().st_size / 1e6)
 
     if args.subir:
         from .google_drive import subir_como_google_doc
 
         resultado = subir_como_google_doc(
-            ruta,
+            generados["docx"],
             nombre=f"{args.titulo} — {date.today().strftime('%d-%m-%Y')}",
             carpeta=args.carpeta_drive,
             compartir_con=args.compartir,
