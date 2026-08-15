@@ -17,21 +17,30 @@ from typing import Callable, Optional, Sequence
 
 from docx import Document
 from docx.enum.table import WD_ALIGN_VERTICAL
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.text import (WD_ALIGN_PARAGRAPH, WD_BREAK, WD_TAB_ALIGNMENT,
+                            WD_TAB_LEADER)
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 from PIL import Image
 
+from . import iconos
 from .modelos import Categoria, Producto
 
 log = logging.getLogger(__name__)
 
-AZUL = RGBColor(0x1B, 0x3A, 0x5C)
-AZUL_HEX = "1B3A5C"
-GRIS_HEX = "F2F4F7"
-GRIS_TEXTO = RGBColor(0x6B, 0x72, 0x80)
-VERDE = RGBColor(0x0F, 0x7B, 0x3E)
+# Misma paleta que la versión web: tinta de sello de despacho sobre papel
+# cálido, con el oro reservado para las cantidades y el azul para los códigos.
+SELLO = RGBColor(0xA8, 0x3A, 0x16)
+SELLO_HEX = "A83A16"
+SELLO_TENUE_HEX = "F6E9E2"
+TINTA = RGBColor(0x17, 0x13, 0x10)
+TINTA_HEX = "171310"
+GRIS_HEX = "FAF7F3"
+GRIS_TEXTO = RGBColor(0x7C, 0x73, 0x6B)
+ORO = RGBColor(0x8A, 0x5F, 0x16)
+BOLIGRAFO = RGBColor(0x24, 0x47, 0x6E)
+BLANCO = RGBColor(0xFF, 0xFF, 0xFF)
 
 ANCLA_INDICE = "indice_categorias"
 
@@ -124,7 +133,7 @@ def _enlace_interno(parrafo, texto: str, ancla: str, negrita: bool = False,
         propiedades.append(OxmlElement("w:b"))
 
     color = OxmlElement("w:color")
-    color.set(qn("w:val"), AZUL_HEX)
+    color.set(qn("w:val"), SELLO_HEX)
     propiedades.append(color)
 
     medida = OxmlElement("w:sz")
@@ -215,19 +224,66 @@ def _fijar_anchos(tabla, anchos: Sequence[Cm]) -> None:
             celda.width = ancho
 
 
-def _numero_de_pagina(parrafo) -> None:
-    """Campo PAGE de Word para el pie de página."""
+def _campo(parrafo, instruccion: str, provisional: str = "1"):
+    """Inserta un campo de Word (PAGE, PAGEREF…) y devuelve su corrida.
+
+    El valor ``provisional`` es lo que se ve hasta que el procesador de texto
+    recalcula el campo; se deja un número para que la maquetación no salte.
+    """
     corrida = parrafo.add_run()
     inicio = OxmlElement("w:fldChar")
     inicio.set(qn("w:fldCharType"), "begin")
-    instruccion = OxmlElement("w:instrText")
-    instruccion.set(qn("xml:space"), "preserve")
-    instruccion.text = "PAGE"
+    texto_instruccion = OxmlElement("w:instrText")
+    texto_instruccion.set(qn("xml:space"), "preserve")
+    texto_instruccion.text = instruccion
+    separador = OxmlElement("w:fldChar")
+    separador.set(qn("w:fldCharType"), "separate")
+    valor = OxmlElement("w:t")
+    valor.text = provisional
     fin = OxmlElement("w:fldChar")
     fin.set(qn("w:fldCharType"), "end")
-    corrida._r.append(inicio)
-    corrida._r.append(instruccion)
-    corrida._r.append(fin)
+    for nodo in (inicio, texto_instruccion, separador, valor, fin):
+        corrida._r.append(nodo)
+    return corrida
+
+
+def _sin_bordes(tabla) -> None:
+    """Quita las líneas de una tabla usada sólo para maquetar."""
+    propiedades = tabla._tbl.tblPr
+    bordes = OxmlElement("w:tblBorders")
+    for lado in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        nodo = OxmlElement(f"w:{lado}")
+        nodo.set(qn("w:val"), "none")
+        nodo.set(qn("w:sz"), "0")
+        bordes.append(nodo)
+    propiedades.append(bordes)
+
+
+def _margenes_celda(celda, arriba=60, abajo=60, izq=100, der=100) -> None:
+    """Márgenes internos de una celda, en vigésimas de punto."""
+    propiedades = celda._tc.get_or_add_tcPr()
+    margenes = OxmlElement("w:tcMar")
+    for lado, valor in (("top", arriba), ("start", izq), ("bottom", abajo), ("end", der)):
+        nodo = OxmlElement(f"w:{lado}")
+        nodo.set(qn("w:w"), str(valor))
+        nodo.set(qn("w:type"), "dxa")
+        margenes.append(nodo)
+    _insertar_ordenado(propiedades, margenes, (
+        "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark",
+    ))
+
+
+def _borde_inferior(parrafo, color_hex: str, grosor: int = 12) -> None:
+    """Regla horizontal bajo un párrafo, para separar secciones."""
+    propiedades = parrafo._p.get_or_add_pPr()
+    bordes = OxmlElement("w:pBdr")
+    linea = OxmlElement("w:bottom")
+    linea.set(qn("w:val"), "single")
+    linea.set(qn("w:sz"), str(grosor))
+    linea.set(qn("w:space"), "4")
+    linea.set(qn("w:color"), color_hex)
+    bordes.append(linea)
+    propiedades.append(bordes)
 
 
 # --------------------------------------------------------------------------
@@ -244,7 +300,8 @@ class ConstructorCatalogo:
                  fecha: Optional[date] = None,
                  mostrar_stock: bool = False,
                  mostrar_precios: bool = False,
-                 ancho_imagen_cm: float = 2.4) -> None:
+                 ancho_imagen_cm: float = 2.4,
+                 carpeta_iconos: Optional[Path] = None) -> None:
         self.categorias = list(categorias)
         self.titulo = titulo
         self.empresa = empresa
@@ -253,8 +310,10 @@ class ConstructorCatalogo:
         self.mostrar_stock = mostrar_stock
         self.mostrar_precios = mostrar_precios
         self.ancho_imagen_cm = ancho_imagen_cm
+        self.carpeta_iconos = Path(carpeta_iconos or "datos/iconos")
         self.documento = Document()
         self._id_marcador = 1
+        self._iconos: dict[str, iconos.Icono] = {}
 
         productos = [p for c in self.categorias for p in c.productos]
         self.total_productos = len(productos)
@@ -266,6 +325,23 @@ class ConstructorCatalogo:
         # duplicaría las páginas del documento con espacio en blanco.
         self.hay_imagenes = any(p.imagen for p in productos)
         self.columnas = self._definir_columnas()
+
+        for categoria in self.categorias:
+            self._iconos[categoria.nombre] = iconos.clasificar(
+                categoria.nombre, [p.descripcion for p in categoria.productos]
+            )
+
+    def _icono_png(self, categoria: Categoria, color: str) -> Optional[Path]:
+        """Rasteriza el icono de la categoría, o None si no se puede."""
+        icono = self._iconos.get(categoria.nombre)
+        if icono is None:
+            return None
+        nombre = f"{icono.clave}_{color.lstrip('#')}.png"
+        try:
+            return iconos.png(icono, self.carpeta_iconos / nombre, lado=64, color=color)
+        except OSError as error:
+            log.warning("No se pudo generar el icono %s: %s", nombre, error)
+            return None
 
     def _definir_columnas(self) -> list["Columna"]:
         """Columnas de la tabla, en el orden en que se muestran."""
@@ -340,79 +416,105 @@ class ConstructorCatalogo:
         normal.font.name = "Calibri"
         normal.font.size = Pt(10)
 
-        for nombre, tamano, color in (("Heading 1", 20, AZUL), ("Heading 2", 13, AZUL)):
+        for nombre, tamano in (("Heading 1", 21), ("Heading 2", 13)):
             estilo = self.documento.styles[nombre]
-            estilo.font.name = "Calibri"
+            estilo.font.name = "Georgia"
             estilo.font.size = Pt(tamano)
-            estilo.font.bold = True
-            estilo.font.color.rgb = color
+            estilo.font.bold = False
+            estilo.font.color.rgb = TINTA
 
     def _pie_de_pagina(self) -> None:
         pie = self.documento.sections[0].footer
         parrafo = pie.paragraphs[0]
         parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        etiqueta = parrafo.add_run(f"{self.empresa or self.titulo}  ·  página ")
-        etiqueta.font.size = Pt(8)
-        etiqueta.font.color.rgb = GRIS_TEXTO
-        _numero_de_pagina(parrafo)
+        etiqueta = parrafo.add_run(f"{self.empresa or self.titulo}   ·   ")
+        _campo(parrafo, "PAGE")
         for corrida in parrafo.runs:
             corrida.font.size = Pt(8)
             corrida.font.color.rgb = GRIS_TEXTO
 
     # -- secciones ------------------------------------------------------------
 
+    def _banda(self, color_hex: str, alto_cm: float) -> None:
+        """Bloque de color a todo el ancho: da peso visual sin usar imágenes."""
+        tabla = self.documento.add_table(rows=1, cols=1)
+        _sin_bordes(tabla)
+        celda = tabla.rows[0].cells[0]
+        _sombrear(celda, color_hex)
+        celda.width = Cm(self.ANCHO_UTIL_CM)
+        _altura_minima(tabla.rows[0], Cm(alto_cm))
+        celda.paragraphs[0].paragraph_format.space_after = Pt(0)
+
     def _portada(self) -> None:
         doc = self.documento
 
+        self._banda(SELLO_HEX, 0.5)
+
         espacio = doc.add_paragraph()
-        espacio.paragraph_format.space_before = Pt(90)
+        espacio.paragraph_format.space_before = Pt(120)
 
         if self.empresa:
             parrafo = doc.add_paragraph()
             parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            corrida = parrafo.add_run(self.empresa.upper())
-            corrida.font.size = Pt(13)
+            corrida = parrafo.add_run("   ".join(self.empresa.upper()))
+            corrida.font.size = Pt(9.5)
             corrida.font.bold = True
-            corrida.font.color.rgb = GRIS_TEXTO
+            corrida.font.color.rgb = SELLO
 
         parrafo = doc.add_paragraph()
         parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        parrafo.paragraph_format.space_before = Pt(10)
+        parrafo.paragraph_format.space_after = Pt(4)
         corrida = parrafo.add_run(self.titulo)
-        corrida.font.size = Pt(36)
-        corrida.font.bold = True
-        corrida.font.color.rgb = AZUL
+        corrida.font.name = "Georgia"
+        corrida.font.size = Pt(40)
+        corrida.font.color.rgb = TINTA
 
         if self.subtitulo:
             parrafo = doc.add_paragraph()
             parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
             corrida = parrafo.add_run(self.subtitulo)
-            corrida.font.size = Pt(14)
+            corrida.font.size = Pt(12.5)
             corrida.font.color.rgb = GRIS_TEXTO
 
-        parrafo = doc.add_paragraph()
-        parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        parrafo.paragraph_format.space_before = Pt(24)
-        corrida = parrafo.add_run(
-            f"{self.total_productos} productos  ·  {len(self.categorias)} categorías"
-        )
-        corrida.font.size = Pt(12)
-        corrida.font.bold = True
+        # Cifras destacadas, como en la cinta de la versión web.
+        espacio = doc.add_paragraph()
+        espacio.paragraph_format.space_before = Pt(30)
 
-        parrafo = doc.add_paragraph()
-        parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        corrida = parrafo.add_run(f"Actualizado al {self.fecha.strftime('%d/%m/%Y')}")
-        corrida.font.size = Pt(11)
-        corrida.font.color.rgb = GRIS_TEXTO
+        cifras = (
+            (str(self.total_productos), "PRODUCTOS"),
+            (str(len(self.categorias)), "CATEGORÍAS"),
+            (self.fecha.strftime("%d/%m/%Y"), "ACTUALIZADO"),
+        )
+        tabla = doc.add_table(rows=2, cols=len(cifras))
+        _sin_bordes(tabla)
+        for indice, (valor, etiqueta) in enumerate(cifras):
+            celda = tabla.cell(0, indice)
+            parrafo = celda.paragraphs[0]
+            parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            corrida = parrafo.add_run(valor)
+            corrida.font.size = Pt(22)
+            corrida.font.bold = True
+            corrida.font.color.rgb = SELLO
+
+            celda = tabla.cell(1, indice)
+            parrafo = celda.paragraphs[0]
+            parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            corrida = parrafo.add_run(etiqueta)
+            corrida.font.size = Pt(7.5)
+            corrida.font.bold = True
+            corrida.font.color.rgb = GRIS_TEXTO
+        _fijar_anchos(tabla, [Cm(self.ANCHO_UTIL_CM / len(cifras))] * len(cifras))
 
         nota = doc.add_paragraph()
         nota.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        nota.paragraph_format.space_before = Pt(60)
+        nota.paragraph_format.space_before = Pt(70)
         corrida = nota.add_run(
             "Documento editable. Puede cambiar cualquier foto haciendo clic derecho "
             "sobre ella y eligiendo «Reemplazar imagen».\n"
             "Para obtener el PDF: Archivo › Descargar › Documento PDF (.pdf)."
         )
-        corrida.font.size = Pt(9)
+        corrida.font.size = Pt(8.5)
         corrida.font.italic = True
         corrida.font.color.rgb = GRIS_TEXTO
 
@@ -422,44 +524,75 @@ class ConstructorCatalogo:
         doc = self.documento
 
         titulo = doc.add_heading("Índice de categorías", level=1)
+        titulo.paragraph_format.space_after = Pt(2)
         _marcador(titulo, ANCLA_INDICE, self._siguiente_id())
 
         ayuda = doc.add_paragraph()
+        ayuda.paragraph_format.space_after = Pt(12)
         corrida = ayuda.add_run(
-            "Haga clic en una categoría para ir directamente a sus productos."
+            "Toque una categoría para saltar a sus productos. "
+            "El número de la derecha es su página."
         )
-        corrida.font.size = Pt(9.5)
-        corrida.font.italic = True
+        corrida.font.size = Pt(9)
         corrida.font.color.rgb = GRIS_TEXTO
 
-        columnas = 3
-        filas = -(-len(self.categorias) // columnas)  # división hacia arriba
+        # Dos columnas de fichas: cada ficha lleva icono, nombre, cantidad de
+        # productos y el número de página, que se calcula solo al paginar.
+        columnas = 2
+        filas = -(-len(self.categorias) // columnas)
         tabla = doc.add_table(rows=filas, cols=columnas)
-        tabla.autofit = True
+        _sin_bordes(tabla)
 
         for posicion, categoria in enumerate(self.categorias):
             celda = tabla.cell(posicion % filas, posicion // filas)
-            parrafo = celda.paragraphs[0]
-            parrafo.paragraph_format.space_after = Pt(4)
-            _enlace_interno(parrafo, categoria.nombre, categoria.ancla,
-                            negrita=True, tamano=11)
-            detalle = parrafo.add_run(f"  ({len(categoria.productos)})")
-            detalle.font.size = Pt(9)
-            detalle.font.color.rgb = GRIS_TEXTO
+            _margenes_celda(celda, arriba=40, abajo=40, izq=0, der=120)
+            self._ficha_indice(celda, categoria)
 
+        _fijar_anchos(tabla, [Cm(self.ANCHO_UTIL_CM / columnas)] * columnas)
         doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+
+    def _ficha_indice(self, celda, categoria: Categoria) -> None:
+        parrafo = celda.paragraphs[0]
+        parrafo.paragraph_format.space_after = Pt(3)
+        _borde_inferior(parrafo, "E6E0D6", grosor=6)
+
+        icono = self._icono_png(categoria, "#" + SELLO_HEX)
+        if icono is not None:
+            try:
+                parrafo.add_run().add_picture(str(icono), width=Cm(0.42))
+                parrafo.add_run("  ")
+            except Exception as error:  # un icono no debe romper el catálogo
+                log.debug("Icono no insertado: %s", error)
+
+        _enlace_interno(parrafo, categoria.nombre, categoria.ancla,
+                        negrita=True, tamano=10.5)
+
+        detalle = parrafo.add_run(f"   {len(categoria.productos)}")
+        detalle.font.size = Pt(8)
+        detalle.font.color.rgb = GRIS_TEXTO
+
+        # Tabulador a la derecha para alinear los números de página.
+        parrafo.paragraph_format.tab_stops.add_tab_stop(
+            Cm(self.ANCHO_UTIL_CM / 2 - 0.9), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
+        )
+        parrafo.add_run("\t").font.size = Pt(9)
+        corrida = _campo(parrafo, f' PAGEREF {categoria.ancla} \\h ', "—")
+        corrida.font.size = Pt(9)
+        corrida.font.bold = True
+        corrida.font.color.rgb = SELLO
 
     def _encabezado_tabla(self, tabla) -> None:
         fila = tabla.rows[0]
         for celda, columna in zip(fila.cells, self.columnas):
             celda.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
-            _sombrear(celda, AZUL_HEX)
+            _sombrear(celda, SELLO_HEX)
+            _margenes_celda(celda, arriba=90, abajo=90, izq=110, der=110)
             parrafo = celda.paragraphs[0]
             parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
             corrida = parrafo.add_run(columna.etiqueta)
             corrida.font.bold = True
             corrida.font.size = Pt(8)
-            corrida.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            corrida.font.color.rgb = BLANCO
         _repetir_encabezado(fila)
 
     #: ancho útil de una página carta con los márgenes de este documento
@@ -469,6 +602,7 @@ class ConstructorCatalogo:
         fila = tabla.add_row()
         for celda, columna in zip(fila.cells, self.columnas):
             celda.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            _margenes_celda(celda, arriba=80, abajo=80, izq=110, der=110)
             parrafo = celda.paragraphs[0]
 
             if columna.clase == "foto":
@@ -491,7 +625,7 @@ class ConstructorCatalogo:
             corrida.font.size = Pt(columna.tamano)
             corrida.font.bold = columna.negrita
             if columna.destacado:
-                corrida.font.color.rgb = VERDE
+                corrida.font.color.rgb = ORO
             elif texto == "—":
                 corrida.font.color.rgb = GRIS_TEXTO
 
@@ -522,22 +656,40 @@ class ConstructorCatalogo:
     @staticmethod
     def _marca_sin_foto(parrafo) -> None:
         corrida = parrafo.add_run("[ foto ]")
-        corrida.font.size = Pt(7.5)
-        corrida.font.color.rgb = RGBColor(0xC0, 0xC4, 0xCC)
+        corrida.font.size = Pt(7)
+        corrida.font.color.rgb = RGBColor(0xC9, 0xC1, 0xB6)
 
     def _categoria(self, categoria: Categoria) -> None:
         doc = self.documento
 
-        titulo = doc.add_heading(categoria.nombre, level=1)
+        titulo = doc.add_heading("", level=1)
+        titulo.paragraph_format.space_after = Pt(3)
         _marcador(titulo, categoria.ancla, self._siguiente_id())
 
+        icono = self._icono_png(categoria, "#" + SELLO_HEX)
+        if icono is not None:
+            try:
+                titulo.add_run().add_picture(str(icono), width=Cm(0.72))
+                titulo.add_run("  ")
+            except Exception as error:
+                log.debug("Icono no insertado: %s", error)
+
+        corrida = titulo.add_run(categoria.nombre)
+        corrida.font.name = "Georgia"
+        corrida.font.size = Pt(21)
+        corrida.font.color.rgb = TINTA
+
+        familia = self._iconos.get(categoria.nombre)
         linea = doc.add_paragraph()
-        linea.paragraph_format.space_after = Pt(8)
+        linea.paragraph_format.space_after = Pt(9)
+        _borde_inferior(linea, SELLO_HEX, grosor=16)
         partes = [f"{len(categoria.productos)} productos"]
+        if familia is not None:
+            partes.append(familia.etiqueta)
         if categoria.proveedor_principal and categoria.proveedor_principal != categoria.nombre:
             partes.append(categoria.proveedor_principal)
-        corrida = linea.add_run("  ·  ".join(partes))
-        corrida.font.size = Pt(9)
+        corrida = linea.add_run("   ·   ".join(partes))
+        corrida.font.size = Pt(8.5)
         corrida.font.color.rgb = GRIS_TEXTO
 
         tabla = doc.add_table(rows=1, cols=len(self.columnas))
@@ -547,8 +699,8 @@ class ConstructorCatalogo:
         for numero, producto in enumerate(categoria.productos):
             self._fila_producto(tabla, producto)
             _no_partir(tabla.rows[-1])
-            if self.hay_imagenes:
-                _altura_minima(tabla.rows[-1], Cm(self.ancho_imagen_cm + 0.3))
+            _altura_minima(tabla.rows[-1],
+                           Cm(self.ancho_imagen_cm + 0.3) if self.hay_imagenes else Cm(0.95))
             if numero % 2 == 1:
                 for celda in tabla.rows[-1].cells:
                     _sombrear(celda, GRIS_HEX)

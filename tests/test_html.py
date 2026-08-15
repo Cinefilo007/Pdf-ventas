@@ -1,7 +1,14 @@
-"""Pruebas de la página web del catálogo."""
+"""Pruebas de la aplicación web del catálogo.
+
+La página ya no lleva los productos escritos en el marcado: los recibe como
+JSON y los dibuja con JavaScript. Por eso lo que se comprueba aquí son los
+datos incrustados y el andamiaje, y la conducta (paginar, buscar, editar,
+exportar) se prueba en un navegador de verdad en ``test_navegador.py``.
+"""
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -31,25 +38,55 @@ def categorias():
 
 @pytest.fixture
 def pagina(categorias, tmp_path):
-    ruta = construir_html(categorias, tmp_path / "c.html", titulo="Catálogo",
-                          empresa="Distribuidora")
-    return ruta.read_text(encoding="utf-8")
+    return construir_html(categorias, tmp_path / "c.html", titulo="Catálogo",
+                          empresa="Distribuidora").read_text(encoding="utf-8")
 
 
-class TestNavegacion:
-    def test_el_indice_lleva_a_cada_categoria(self, pagina):
-        secciones = set(re.findall(r'<section class="grupo" id="([^"]+)"', pagina))
-        enlaces = set(re.findall(r'href="#([^"]+)"', pagina))
-        assert secciones == {"cat_heinz", "cat_st_moritz"}
-        assert secciones <= enlaces
+def _datos(pagina: str) -> dict:
+    crudo = re.search(r"const DATOS = (\{.*?\});</script>", pagina, re.DOTALL).group(1)
+    return json.loads(crudo.replace(r"<\/", "</"))
 
-    def test_ningun_enlace_queda_sin_destino(self, pagina):
-        destinos = set(re.findall(r'id="([^"]+)"', pagina))
-        enlaces = set(re.findall(r'href="#([^"]+)"', pagina))
-        assert enlaces <= destinos
 
-    def test_aparecen_todos_los_productos(self, pagina):
-        assert pagina.count('class="articulo"') == 3
+class TestDatosIncrustados:
+    def test_lleva_todas_las_categorias_y_productos(self, pagina):
+        datos = _datos(pagina)
+        assert [c["nombre"] for c in datos["categorias"]] == ["HEINZ", "ST MORITZ"]
+        assert sum(len(c["productos"]) for c in datos["categorias"]) == 3
+
+    def test_cada_producto_trae_los_campos_de_la_tabla(self, pagina):
+        producto = _datos(pagina)["categorias"][0]["productos"][0]
+        assert set(producto) == {"codigo", "modelo", "descripcion",
+                                 "cantidad_bulto", "imagen"}
+        assert producto["descripcion"] == "KETCHUP 397 G"
+        assert producto["cantidad_bulto"] == 24
+
+    def test_cada_categoria_recibe_un_icono_disponible(self, pagina):
+        datos = _datos(pagina)
+        for categoria in datos["categorias"]:
+            assert categoria["icono"] in datos["iconos"]
+            assert datos["iconos"][categoria["icono"]].startswith("<svg")
+            assert categoria["familia"]
+
+    def test_la_portada_del_pdf_tiene_lo_que_necesita(self, pagina):
+        datos = _datos(pagina)
+        assert datos["titulo"] == "Catálogo"
+        assert datos["empresa"] == "Distribuidora"
+        assert re.fullmatch(r"\d{2}/\d{2}/\d{4}", datos["fecha"])
+
+
+class TestAndamiaje:
+    def test_estan_los_controles_que_usa_la_aplicacion(self, pagina):
+        for identificador in ("buscar", "contenido", "migas", "aviso", "impresion",
+                              "alternar-edicion", "exportar", "exportar-pdf",
+                              "cifra-productos"):
+            assert f'id="{identificador}"' in pagina, identificador
+
+    def test_incluye_el_guion_y_el_generador_de_excel(self, pagina):
+        assert "function construirLibro" in pagina
+        assert "function dibujarParaImprimir" in pagina
+
+    def test_avisa_si_no_hay_javascript(self, pagina):
+        assert "<noscript>" in pagina
 
 
 class TestAutonomia:
@@ -65,12 +102,13 @@ class TestAutonomia:
         Image.new("RGB", (60, 60), "white").save(foto)
         categorias[0].productos[0].imagen = str(foto)
 
-        pagina = construir_html(categorias, tmp_path / "c.html").read_text(encoding="utf-8")
-        assert 'src="data:image/jpeg;base64,' in pagina
+        datos = _datos(construir_html(categorias, tmp_path / "c.html")
+                       .read_text(encoding="utf-8"))
+        assert datos["categorias"][0]["productos"][0]["imagen"].startswith(
+            "data:image/jpeg;base64,")
 
-    def test_sin_fotos_no_se_dibuja_la_columna(self, pagina):
-        assert 'class="sin-fotos"' in pagina
-        assert 'class="foto' not in pagina
+    def test_sin_foto_el_producto_queda_en_nulo(self, pagina):
+        assert _datos(pagina)["categorias"][0]["productos"][0]["imagen"] is None
 
 
 class TestTemas:
@@ -85,24 +123,27 @@ class TestTemas:
         assert ':root:not([data-theme="light"])' in pagina
         assert ':root[data-theme="dark"]' in pagina
 
-    def test_cada_tema_define_la_paleta_completa(self, pagina):
+    def test_el_tema_oscuro_no_inventa_tokens(self, pagina):
         def tokens(bloque):
-            return set(re.findall(r"(--[a-z-]+):", bloque))
+            return set(re.findall(r"(--[a-z0-9-]+):", bloque))
 
-        claro = tokens(re.search(r"^:root \{(.*?)\n\}", pagina, re.DOTALL | re.MULTILINE).group(1))
+        claro = tokens(re.search(r"^:root \{(.*?)\n\}", pagina,
+                                 re.DOTALL | re.MULTILINE).group(1))
         oscuro = tokens(re.search(r':root\[data-theme="dark"\] \{(.*?)\n\}',
                                   pagina, re.DOTALL).group(1))
-        assert oscuro <= claro, "el tema oscuro define tokens que el claro no tiene"
-        # Los colores se redefinen; las tipografías se heredan del tema claro.
+        assert oscuro <= claro
         assert {"--papel", "--tinta", "--sello", "--borde"} <= oscuro
 
 
 class TestEscapado:
-    def test_el_texto_del_producto_se_escapa(self, categorias, tmp_path):
-        categorias[0].productos[0].descripcion = 'SALSA <b>"picante"</b> & Cía.'
+    def test_el_texto_del_producto_viaja_seguro(self, categorias, tmp_path):
+        # Va dentro de un <script>: lo peligroso no es «<b>» sino «</script>».
+        categorias[0].productos[0].descripcion = 'SALSA </script><b>"picante"</b>'
         pagina = construir_html(categorias, tmp_path / "c.html").read_text(encoding="utf-8")
-        assert "SALSA &lt;b&gt;" in pagina
-        assert "<b>picante" not in pagina
+
+        datos = _datos(pagina)
+        assert datos["categorias"][0]["productos"][0]["descripcion"] == \
+            'SALSA </script><b>"picante"</b>'
 
 
 class TestFragmento:
@@ -110,7 +151,7 @@ class TestFragmento:
         pagina = construir_html(categorias, tmp_path / "c.html", titulo="Catálogo",
                                 fragmento=True).read_text(encoding="utf-8")
         assert pagina.startswith("<title>Catálogo</title>")
-        for etiqueta in ("<!doctype", "<html", "<head>", "<body>"):
+        for etiqueta in ("<!doctype", "<html ", "<head>", "<body>"):
             assert etiqueta not in pagina.lower()
 
     def test_el_archivo_completo_si_lleva_esqueleto(self, pagina):

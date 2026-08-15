@@ -15,7 +15,7 @@ Excel  →  parser  →  búsqueda de fotos ─┼→ .html  →  tablet o telé
 | Formato | Cuándo usarlo |
 |---|---|
 | **.docx** | para que el cliente lo edite en Word o Google Docs, cambie fotos y exporte a PDF |
-| **.html** | para consultarlo en tablet o teléfono: un solo archivo, con buscador, se abre en cualquier navegador |
+| **.html** | **la versión interactiva**: se abre en cualquier tablet o teléfono, navega por categorías, busca, permite editar productos y cambiar fotos, y exporta a PDF y a hoja de cálculo |
 | **.pdf** | para enviarlo o imprimirlo tal cual; conserva los enlaces del índice |
 
 Un `.docx` es por dentro un archivo zip. Si su tablet lo muestra como zip en
@@ -25,13 +25,28 @@ para verlo sin instalar nada, use el `.html` o el `.pdf`.
 ## Qué genera
 
 - **Portada** con el nombre de la empresa, el total de productos y la fecha.
-- **Índice de categorías clickeable**: cada categoría es un enlace que salta a
-  su sección, y cada sección tiene un «↑ Volver al índice». Los enlaces siguen
-  funcionando después de convertir a Google Docs y después de exportar a PDF.
+- **Índice de categorías** con el icono de cada familia de producto, el número
+  de productos y **el número de página**. Cada categoría es además un enlace
+  que salta a su sección.
 - **Una sección por categoría** con la tabla de productos: foto, código,
   modelo, cantidad por bulto y descripción.
 - Todo es **editable**: el cliente puede cambiar cualquier foto con clic
   derecho › «Reemplazar imagen», reordenar filas o corregir textos.
+
+### Y en la versión web, además
+
+- **Navegación por categorías** en botones con icono, y **paginación** de 24 en
+  24 para no dejar al cliente haciendo scroll entre 658 productos.
+- **Buscador** por nombre, código o modelo.
+- **Modo edición**: corregir la descripción, el código, el modelo o la cantidad
+  por bulto, y poner la foto desde la galería o la cámara del dispositivo. Los
+  cambios se guardan en el navegador; el archivo original nunca se toca.
+- **Exportar a PDF** (por el diálogo de impresión, eligiendo «Guardar como
+  PDF») y **exportar a hoja de cálculo** con los cambios ya aplicados.
+
+> Los enlaces internos del PDF dependen del visor: bastantes lectores de tablet
+> ignoran ese tipo de enlace. Por eso el índice lleva también el número de
+> página impreso, que funciona en cualquier visor y en papel.
 
 ## Instalación
 
@@ -108,7 +123,9 @@ edite `configuracion/categorias.json` sin tocar el Excel:
 | `catalogo/modelos.py` | estructuras `Producto` y `Categoria` |
 | `catalogo/imagenes.py` | términos de búsqueda con Gemini, descarga y caché |
 | `catalogo/docx_builder.py` | maquetación del .docx |
-| `catalogo/html_builder.py` | página web autocontenida, con buscador |
+| `catalogo/html_builder.py` | ensamblado de la aplicación web |
+| `catalogo/web/` | hoja de estilo, aplicación y generador de .xlsx del navegador |
+| `catalogo/iconos.py` | iconos de categoría, en SVG para la web y en PNG para el .docx |
 | `catalogo/pdf.py` | conversión a PDF con LibreOffice |
 | `catalogo/google_drive.py` | subida y conversión a Google Docs |
 | `catalogo/cli.py` | línea de comandos |

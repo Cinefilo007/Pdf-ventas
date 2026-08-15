@@ -75,7 +75,10 @@ class TestEstructuraOoxml:
         from docx import Document
 
         ruta = ConstructorCatalogo(categorias).construir(tmp_path / "c.docx")
-        assert len(Document(ruta).tables) == 3  # índice + una por categoría
+        documento = Document(ruta)
+        # Portada (banda + cifras), índice y una tabla por categoría.
+        assert len(documento.tables) == 5
+        assert len(documento.paragraphs) > 10
 
 
 class TestColumnas:
