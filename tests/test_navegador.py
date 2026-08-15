@@ -193,6 +193,36 @@ class TestExportacion:
         # La cantidad por bulto tiene que llegar como número, no como texto.
         assert isinstance(hoja.cell(row=2, column=5).value, int)
 
+    def test_el_contenido_sigue_puesto_cuando_print_no_bloquea(self, pagina):
+        """En el teléfono `window.print()` devuelve el control enseguida.
+
+        Limpiar justo después vaciaba la página antes de que el sistema la
+        capturara y el PDF salía en blanco.
+        """
+        pagina.evaluate("window.__llamado = false; window.print = () => { window.__llamado = true; };")
+        pagina.click("#exportar-pdf")
+        pagina.wait_for_timeout(300)
+
+        assert pagina.evaluate("window.__llamado") is True
+        assert pagina.eval_on_selector_all("#impresion tbody tr", "e => e.length") == 65
+        assert pagina.evaluate("document.body.classList.contains('imprimiendo')") is True
+
+    def test_al_terminar_la_impresion_se_limpia(self, pagina):
+        pagina.evaluate("window.print = () => {};")
+        pagina.click("#exportar-pdf")
+        pagina.wait_for_timeout(200)
+
+        pagina.evaluate("window.dispatchEvent(new Event('afterprint'))")
+        pagina.wait_for_timeout(200)
+        assert pagina.eval_on_selector_all("#impresion tbody tr", "e => e.length") == 0
+        assert pagina.evaluate("document.body.classList.contains('imprimiendo')") is False
+
+    def test_imprimir_desde_el_menu_del_navegador_prepara_el_contenido(self, pagina):
+        # Ctrl+P no pasa por el botón, pero tampoco debe salir en blanco.
+        pagina.evaluate("window.dispatchEvent(new Event('beforeprint'))")
+        pagina.wait_for_timeout(300)
+        assert pagina.eval_on_selector_all("#impresion tbody tr", "e => e.length") == 65
+
     def test_la_vista_de_impresion_trae_el_catalogo_entero(self, pagina):
         # El PDF no debe salir recortado a la página que se esté viendo.
         pagina.evaluate(

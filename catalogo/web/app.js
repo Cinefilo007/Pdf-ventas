@@ -710,8 +710,10 @@ function dibujarParaImprimir() {
       .filter((producto) => producto._cat === ic)
       .map((producto) => {
         const p = vigente(producto);
+        // decoding="sync": el diálogo puede abrirse antes de que el navegador
+        // termine de decodificar, y entonces la foto saldría en blanco.
         const foto = p.imagen
-          ? `<img src="${p.imagen}" alt="">`
+          ? `<img src="${p.imagen}" alt="" decoding="sync" loading="eager">`
           : `<span class="marcador">${icono(categoria.icono)}</span>`;
         return `<tr>
           <td class="celda-foto"><div class="foto">${foto}</div></td>
@@ -758,18 +760,43 @@ function dibujarParaImprimir() {
     ${bloques}`;
 }
 
-$('#exportar-pdf').addEventListener('click', () => {
-  const contenedor = $('#impresion');
-  contenedor.innerHTML = dibujarParaImprimir();
-  document.body.classList.add('imprimiendo');
-  avisar('En el diálogo de impresión, elija «Guardar como PDF»');
+const contenedorImpresion = $('#impresion');
 
-  // Dar tiempo al navegador a maquetar las imágenes antes de abrir el diálogo.
-  setTimeout(() => {
-    window.print();
-    document.body.classList.remove('imprimiendo');
-    contenedor.innerHTML = '';
-  }, 350);
+function prepararImpresion() {
+  contenedorImpresion.innerHTML = dibujarParaImprimir();
+  document.body.classList.add('imprimiendo');
+}
+
+function terminarImpresion() {
+  document.body.classList.remove('imprimiendo');
+  contenedorImpresion.innerHTML = '';
+}
+
+/* En el escritorio `window.print()` se queda esperando a que se cierre el
+   diálogo, pero en el teléfono devuelve el control enseguida. Limpiar justo
+   después dejaba la página vacía antes de que el sistema la capturara, y el PDF
+   salía en blanco. Por eso la limpieza va colgada de que la impresión termine
+   de verdad, no de que la llamada regrese. */
+window.addEventListener('afterprint', terminarImpresion);
+
+// Safari en iOS no siempre dispara afterprint; sí avisa por el media query.
+if (window.matchMedia) {
+  const consulta = window.matchMedia('print');
+  const alCambiar = (evento) => { if (!evento.matches) terminarImpresion(); };
+  if (consulta.addEventListener) consulta.addEventListener('change', alCambiar);
+  else if (consulta.addListener) consulta.addListener(alCambiar);
+}
+
+// Imprimir con el menú del navegador (Ctrl+P) también tiene que salir bien.
+window.addEventListener('beforeprint', () => {
+  if (!contenedorImpresion.innerHTML) prepararImpresion();
+});
+
+$('#exportar-pdf').addEventListener('click', () => {
+  prepararImpresion();
+  avisar('En el diálogo, elija «Guardar como PDF»');
+  // Sin retardo: iOS sólo abre el diálogo si la llamada sale del propio toque.
+  window.print();
 });
 
 /* --- Exportación a hoja de cálculo -------------------------------------- */
