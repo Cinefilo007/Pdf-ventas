@@ -18,6 +18,10 @@ const estado = {
   consulta: '',
   editando: false,
   cambios: {},
+  eliminados: [],
+  nuevos: [],
+  //: catálogo cargado desde un Excel, que sustituye al que trae el archivo
+  importado: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -40,29 +44,59 @@ const escapar = (t) => String(t ?? '')
 
 /* --- Datos ------------------------------------------------------------- */
 
-const PRODUCTOS = [];
-DATOS.categorias.forEach((categoria, ic) => {
-  categoria.productos.forEach((producto, ip) => {
-    PRODUCTOS.push({ ...producto, _cat: ic, _id: producto.codigo || `${ic}-${ip}` });
+/** Categorías vigentes: las importadas si las hay, si no las del archivo. */
+const categorias = () => estado.importado || DATOS.categorias;
+
+let PRODUCTOS = [];
+
+/** Rehace el índice plano de productos a partir de las categorías vigentes. */
+function indexar() {
+  PRODUCTOS = [];
+  categorias().forEach((categoria, ic) => {
+    categoria.productos.forEach((producto, ip) => {
+      PRODUCTOS.push({
+        ...producto,
+        _cat: ic,
+        _id: producto.codigo ? `c${producto.codigo}` : `p${ic}-${ip}`,
+      });
+    });
   });
-});
+
+  for (const nuevo of estado.nuevos) {
+    const indice = categorias().findIndex((c) => c.nombre === nuevo._categoria);
+    if (indice >= 0) PRODUCTOS.push({ ...nuevo, _cat: indice });
+  }
+
+  if (estado.eliminados.length) {
+    const fuera = new Set(estado.eliminados);
+    PRODUCTOS = PRODUCTOS.filter((producto) => !fuera.has(producto._id));
+  }
+}
 
 function cargarCambios() {
   try {
-    estado.cambios = JSON.parse(localStorage.getItem(CLAVE_GUARDADO) || '{}');
+    const guardado = JSON.parse(localStorage.getItem(CLAVE_GUARDADO) || '{}');
+    estado.cambios = guardado.cambios || {};
+    estado.eliminados = guardado.eliminados || [];
+    estado.nuevos = guardado.nuevos || [];
+    estado.importado = guardado.importado || null;
   } catch (error) {
     console.warn('No se pudieron leer los cambios guardados:', error);
-    estado.cambios = {};
   }
 }
 
 function guardarCambios() {
   try {
-    localStorage.setItem(CLAVE_GUARDADO, JSON.stringify(estado.cambios));
+    localStorage.setItem(CLAVE_GUARDADO, JSON.stringify({
+      cambios: estado.cambios,
+      eliminados: estado.eliminados,
+      nuevos: estado.nuevos,
+      importado: estado.importado,
+    }));
     return true;
   } catch (error) {
     // Las fotos en base64 llenan la cuota del navegador antes que el texto.
-    avisar('No hay espacio para guardar más fotos. Exporte a Excel para no perder los cambios.');
+    avisar('No hay espacio para guardar más fotos. Exporte el catálogo para no perder los cambios.');
     return false;
   }
 }
@@ -74,10 +108,23 @@ function vigente(producto) {
 }
 
 const fueEditado = (producto) => Boolean(estado.cambios[producto._id]);
+const esNuevo = (producto) => Boolean(producto._nuevo);
 
 function editar(id, campo, valor) {
   const original = PRODUCTOS.find((p) => p._id === id);
   if (!original) return;
+
+  // Un producto añadido a mano no tiene original contra el que comparar: se
+  // modifica en su sitio para que no arrastre un cambio permanente.
+  if (original._nuevo) {
+    const nuevo = estado.nuevos.find((p) => p._id === id);
+    if (nuevo) {
+      nuevo[campo] = valor;
+      Object.assign(original, { [campo]: valor });
+      guardarCambios();
+    }
+    return;
+  }
 
   const cambio = { ...(estado.cambios[id] || {}) };
   if (String(original[campo] ?? '') === String(valor ?? '')) {
@@ -93,6 +140,83 @@ function editar(id, campo, valor) {
   actualizarCifras();
 }
 
+/* --- Alta y baja de productos ------------------------------------------- */
+
+function anadirProducto(indiceCategoria) {
+  const categoria = categorias()[indiceCategoria];
+  if (!categoria) return;
+
+  const producto = {
+    _id: `n${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    _categoria: categoria.nombre,
+    _nuevo: true,
+    codigo: '',
+    modelo: '',
+    descripcion: 'PRODUCTO NUEVO',
+    cantidad_bulto: null,
+    imagen: null,
+  };
+
+  estado.nuevos.push(producto);
+  guardarCambios();
+  indexar();
+
+  // Se abre la edición en la página donde ha quedado, para poder escribirlo ya.
+  estado.editando = true;
+  sincronizarBotonEdicion();
+  estado.pagina = totalPaginas(visibles().length);
+  dibujar();
+  actualizarCifras();
+
+  const campo = nodos.contenido.querySelector(`[data-id="${producto._id}"][data-campo="descripcion"]`);
+  if (campo) { campo.focus(); campo.select(); }
+  avisar('Producto añadido: escriba sus datos');
+}
+
+let ultimoBorrado = null;
+
+function eliminarProducto(id) {
+  const producto = PRODUCTOS.find((p) => p._id === id);
+  if (!producto) return;
+
+  ultimoBorrado = {
+    id,
+    nuevo: producto._nuevo ? { ...estado.nuevos.find((p) => p._id === id) } : null,
+    cambio: estado.cambios[id] ? { ...estado.cambios[id] } : null,
+    descripcion: vigente(producto).descripcion,
+  };
+
+  if (producto._nuevo) {
+    estado.nuevos = estado.nuevos.filter((p) => p._id !== id);
+  } else {
+    estado.eliminados.push(id);
+  }
+  delete estado.cambios[id];
+
+  guardarCambios();
+  indexar();
+  dibujar();
+  actualizarCifras();
+  avisar(`Eliminado «${ultimoBorrado.descripcion}»`, {
+    etiqueta: 'Deshacer', accion: deshacerBorrado,
+  });
+}
+
+function deshacerBorrado() {
+  if (!ultimoBorrado) return;
+  const { id, nuevo, cambio } = ultimoBorrado;
+
+  if (nuevo) estado.nuevos.push(nuevo);
+  else estado.eliminados = estado.eliminados.filter((x) => x !== id);
+  if (cambio) estado.cambios[id] = cambio;
+
+  ultimoBorrado = null;
+  guardarCambios();
+  indexar();
+  dibujar();
+  actualizarCifras();
+}
+
 /* --- Filtrado y paginación --------------------------------------------- */
 
 function visibles() {
@@ -102,7 +226,7 @@ function visibles() {
     const terminos = normalizar(estado.consulta).split(/\s+/).filter(Boolean);
     lista = lista.filter((producto) => {
       const p = vigente(producto);
-      const texto = normalizar(`${p.descripcion} ${p.codigo} ${p.modelo} ${DATOS.categorias[p._cat].nombre}`);
+      const texto = normalizar(`${p.descripcion} ${p.codigo} ${p.modelo} ${categorias()[p._cat].nombre}`);
       return terminos.every((t) => texto.includes(t));
     });
   } else if (estado.categoria !== null) {
@@ -114,6 +238,9 @@ function visibles() {
 
 const totalPaginas = (n) => Math.max(1, Math.ceil(n / POR_PAGINA));
 
+/** Productos que tiene ahora una categoría, contando altas y bajas. */
+const cuantos = (indice) => PRODUCTOS.filter((p) => p._cat === indice).length;
+
 /* --- Dibujo ------------------------------------------------------------ */
 
 function icono(clave) {
@@ -121,14 +248,14 @@ function icono(clave) {
 }
 
 function dibujarCategorias() {
-  const tarjetas = DATOS.categorias.map((categoria, i) => `
+  const tarjetas = categorias().map((categoria, i) => `
     <button class="categoria" data-categoria="${i}">
       <span class="emblema">${icono(categoria.icono)}</span>
       <span class="texto">
         <span class="nombre">${escapar(categoria.nombre)}</span>
         <span class="familia">${escapar(categoria.familia)}</span>
       </span>
-      <span class="cuenta">${categoria.productos.length}</span>
+      <span class="cuenta">${cuantos(i)}</span>
     </button>`).join('');
 
   nodos.contenido.innerHTML = `<div class="rejilla">${tarjetas}</div>`;
@@ -144,13 +271,13 @@ function dibujarProductos() {
 
   let cabecera = '';
   if (estado.categoria !== null && !estado.consulta) {
-    const categoria = DATOS.categorias[estado.categoria];
+    const categoria = categorias()[estado.categoria];
     cabecera = `
       <div class="titulo-seccion">
         <span class="emblema">${icono(categoria.icono)}</span>
         <div>
           <h2>${escapar(categoria.nombre)}</h2>
-          <span class="meta">${categoria.productos.length} productos${
+          <span class="meta">${cuantos(estado.categoria)} productos${
             categoria.proveedor && categoria.proveedor !== categoria.nombre
               ? '  ·  ' + escapar(categoria.proveedor) : ''}</span>
         </div>
@@ -158,20 +285,24 @@ function dibujarProductos() {
   }
 
   if (lista.length === 0) {
-    nodos.contenido.innerHTML = cabecera +
-      `<p class="vacio">No hay productos que coincidan con «${escapar(estado.consulta)}».</p>`;
+    nodos.contenido.innerHTML = cabecera
+      + (estado.consulta
+        ? `<p class="vacio">No hay productos que coincidan con «${escapar(estado.consulta)}».</p>`
+        : '<p class="vacio">Esta categoría se ha quedado sin productos.</p>')
+      + dibujarAnadir();
     return;
   }
 
   nodos.contenido.innerHTML = cabecera
     + `<div class="lista">${pagina.map(dibujarArticulo).join('')}</div>`
     + dibujarPaginacion(paginas)
-    + `<p class="resumen-pagina">Mostrando ${desde + 1}–${desde + pagina.length} de ${lista.length} productos</p>`;
+    + `<p class="resumen-pagina">Mostrando ${desde + 1}–${desde + pagina.length} de ${lista.length} productos</p>`
+    + dibujarAnadir();
 }
 
 function dibujarArticulo(producto) {
   const p = vigente(producto);
-  const cat = DATOS.categorias[producto._cat];
+  const cat = categorias()[producto._cat];
 
   const foto = p.imagen
     ? `<img src="${p.imagen}" alt="">`
@@ -206,11 +337,24 @@ function dibujarArticulo(producto) {
     ? `<button class="cambiar" data-foto="${escapar(producto._id)}">Cambiar</button>`
     : '';
 
-  return `<article class="articulo">
+  const lateral = estado.editando
+    ? `<button class="borrar" data-borrar="${escapar(producto._id)}"
+               title="Eliminar producto" aria-label="Eliminar producto">${ICONO_PAPELERA}</button>`
+    : `<div class="bulto"><strong>${p.cantidad_bulto ?? '—'}</strong><span>por bulto</span></div>`;
+
+  return `<article class="articulo${esNuevo(producto) ? ' es-nuevo' : ''}">
     <div class="foto">${foto}${boton}</div>
     <div>${cuerpo}</div>
-    <div class="bulto"><strong>${p.cantidad_bulto ?? '—'}</strong><span>por bulto</span></div>
+    ${lateral}
   </article>`;
+}
+
+/** Alta de producto: sólo dentro de una categoría, que es donde va a caer. */
+function dibujarAnadir() {
+  if (estado.categoria === null || estado.consulta) return '';
+  return `<div class="zona-anadir">
+    <button class="boton" data-anadir="${estado.categoria}">${ICONO_MAS}<span>Añadir producto</span></button>
+  </div>`;
 }
 
 function dibujarPaginacion(paginas) {
@@ -244,9 +388,9 @@ function dibujarMigas() {
       <span>${n} ${n === 1 ? 'resultado' : 'resultados'} para «${escapar(estado.consulta)}»</span>`;
   } else if (estado.categoria !== null) {
     nodos.migas.innerHTML = `<button data-ir="inicio">Categorías</button><span>›</span>
-      <span>${escapar(DATOS.categorias[estado.categoria].nombre)}</span>`;
+      <span>${escapar(categorias()[estado.categoria].nombre)}</span>`;
   } else {
-    nodos.migas.innerHTML = `<span>${DATOS.categorias.length} categorías · toque una para ver sus productos</span>`;
+    nodos.migas.innerHTML = `<span>${categorias().length} categorías · toque una para ver sus productos</span>`;
   }
 }
 
@@ -258,18 +402,35 @@ function dibujar() {
 }
 
 function actualizarCifras() {
-  const n = Object.keys(estado.cambios).length;
-  nodos.cifraProductos.textContent = n ? `${PRODUCTOS.length} · ${n} editados` : PRODUCTOS.length;
+  const tocados = Object.keys(estado.cambios).length
+    + estado.nuevos.length + estado.eliminados.length;
+  nodos.cifraProductos.textContent = tocados
+    ? `${PRODUCTOS.length} · ${tocados} con cambios`
+    : PRODUCTOS.length;
 }
 
 /* --- Interacción -------------------------------------------------------- */
 
 let temporizadorAviso;
-function avisar(mensaje) {
+function avisar(mensaje, accion) {
   nodos.aviso.textContent = mensaje;
+  nodos.aviso.classList.toggle('con-accion', Boolean(accion));
+
+  if (accion) {
+    const boton = document.createElement('button');
+    boton.textContent = accion.etiqueta;
+    boton.addEventListener('click', () => {
+      nodos.aviso.classList.remove('visible');
+      accion.accion();
+    });
+    nodos.aviso.appendChild(boton);
+  }
+
   nodos.aviso.classList.add('visible');
   clearTimeout(temporizadorAviso);
-  temporizadorAviso = setTimeout(() => nodos.aviso.classList.remove('visible'), 3600);
+  temporizadorAviso = setTimeout(
+    () => nodos.aviso.classList.remove('visible'), accion ? 7000 : 3600
+  );
 }
 
 function irArriba() {
@@ -296,7 +457,13 @@ nodos.contenido.addEventListener('click', (evento) => {
   }
 
   const foto = evento.target.closest('[data-foto]');
-  if (foto) elegirFoto(foto.dataset.foto);
+  if (foto) { elegirFoto(foto.dataset.foto); return; }
+
+  const anadir = evento.target.closest('[data-anadir]');
+  if (anadir) { anadirProducto(Number(anadir.dataset.anadir)); return; }
+
+  const borrar = evento.target.closest('[data-borrar]');
+  if (borrar) eliminarProducto(borrar.dataset.borrar);
 });
 
 nodos.contenido.addEventListener('input', (evento) => {
@@ -337,10 +504,15 @@ nodos.buscar.addEventListener('keydown', (evento) => {
   }
 });
 
+function sincronizarBotonEdicion() {
+  nodos.editar.classList.toggle('activo', estado.editando);
+  nodos.editar.querySelector('span').textContent =
+    estado.editando ? 'Terminar edición' : 'Editar';
+}
+
 nodos.editar.addEventListener('click', () => {
   estado.editando = !estado.editando;
-  nodos.editar.classList.toggle('activo', estado.editando);
-  nodos.editar.querySelector('span').textContent = estado.editando ? 'Terminar edición' : 'Editar';
+  sincronizarBotonEdicion();
   if (estado.editando && estado.vista === 'categorias' && !estado.consulta) {
     avisar('Abra una categoría para editar sus productos.');
   }
@@ -392,6 +564,117 @@ function reducirImagen(archivo, anchoMaximo) {
   });
 }
 
+/* --- Importar un Excel nuevo --------------------------------------------
+
+   Cuando el distribuidor manda una lista actualizada, se lee aquí mismo con el
+   mismo criterio que usa el generador. Las correcciones que ya se hubieran
+   hecho se conservan por código de producto: lo que cambia es el catálogo, no
+   el trabajo hecho encima de él. */
+
+function clasificarCategoria(nombre, descripciones) {
+  const tabla = DATOS.clasificador;
+  if (!tabla) return { clave: 'caja', etiqueta: 'Varios' };
+
+  const limpio = (texto) => ` ${String(texto ?? '').toLowerCase().replace(/\s+/g, ' ')} `;
+  const puntos = {};
+  const sumar = (clave, cuanto) => { puntos[clave] = (puntos[clave] || 0) + cuanto; };
+
+  const encabezado = limpio(nombre);
+  for (const [clave, palabras] of tabla.pistas) {
+    if (palabras.some((p) => encabezado.includes(p))) sumar(clave, tabla.peso_nombre);
+  }
+  for (const descripcion of descripciones) {
+    const texto = limpio(descripcion);
+    for (const [clave, palabras] of tabla.pistas) {
+      if (palabras.some((p) => texto.includes(p))) sumar(clave, 1);
+    }
+  }
+
+  const orden = tabla.pistas.map(([clave]) => clave);
+  const claves = Object.keys(puntos);
+  const clave = claves.length
+    ? claves.reduce((a, b) => {
+      if (puntos[b] !== puntos[a]) return puntos[b] > puntos[a] ? b : a;
+      return orden.indexOf(b) < orden.indexOf(a) ? b : a;
+    })
+    : tabla.reserva;
+
+  return { clave, etiqueta: tabla.etiquetas[clave] || 'Varios' };
+}
+
+async function importarExcel(archivo) {
+  avisar(`Leyendo ${archivo.name}…`);
+
+  const libro = await leerLibro(await archivo.arrayBuffer());
+  const { categorias: nuevas, total, formato } = interpretarLibro(libro, DATOS.alias || {});
+  if (!total) throw new Error('No se reconoció ningún producto en ese archivo.');
+
+  for (const categoria of nuevas) {
+    const familia = clasificarCategoria(
+      categoria.nombre, categoria.productos.map((p) => p.descripcion)
+    );
+    categoria.icono = familia.clave;
+    categoria.familia = familia.etiqueta;
+  }
+
+  // Las fotos puestas a mano se recuperan por código, que es lo único estable
+  // entre una lista y la siguiente.
+  const fotos = new Map();
+  for (const producto of PRODUCTOS) {
+    const actual = vigente(producto);
+    if (actual.imagen && producto.codigo) fotos.set(producto.codigo, actual.imagen);
+  }
+  for (const categoria of nuevas) {
+    for (const producto of categoria.productos) {
+      if (fotos.has(producto.codigo)) producto.imagen = fotos.get(producto.codigo);
+    }
+  }
+
+  const antes = PRODUCTOS.length;
+  const codigosAntes = new Set(PRODUCTOS.map((p) => p.codigo).filter(Boolean));
+  const codigosDespues = new Set(
+    nuevas.flatMap((c) => c.productos.map((p) => p.codigo)).filter(Boolean)
+  );
+  const altas = [...codigosDespues].filter((c) => !codigosAntes.has(c)).length;
+  const bajas = [...codigosAntes].filter((c) => !codigosDespues.has(c)).length;
+
+  estado.importado = nuevas;
+  estado.eliminados = [];
+  estado.nuevos = [];
+  estado.categoria = null;
+  estado.vista = 'categorias';
+  estado.consulta = '';
+  estado.pagina = 1;
+  nodos.buscar.value = '';
+
+  guardarCambios();
+  indexar();
+  dibujar();
+  actualizarCifras();
+
+  return { antes, total, altas, bajas, formato, categorias: nuevas.length };
+}
+
+const selectorExcel = document.createElement('input');
+selectorExcel.type = 'file';
+selectorExcel.accept = '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+$('#importar').addEventListener('click', () => {
+  selectorExcel.value = '';
+  selectorExcel.onchange = async () => {
+    const archivo = selectorExcel.files && selectorExcel.files[0];
+    if (!archivo) return;
+    try {
+      const r = await importarExcel(archivo);
+      avisar(`${r.total} productos en ${r.categorias} categorías · ${r.altas} nuevos, ${r.bajas} ya no están`);
+    } catch (error) {
+      console.error(error);
+      avisar(error.message || 'No se pudo leer ese archivo');
+    }
+  };
+  selectorExcel.click();
+});
+
 /* --- Exportación a PDF --------------------------------------------------
 
    Se arma una vista con el catálogo completo (no sólo la página que se está
@@ -399,7 +682,7 @@ function reducirImagen(archivo, anchoMaximo) {
    PDF», que en tablet y escritorio es la vía que no necesita instalar nada. */
 
 function dibujarParaImprimir() {
-  const bloques = DATOS.categorias.map((categoria, ic) => {
+  const bloques = categorias().map((categoria, ic) => {
     const filas = PRODUCTOS
       .filter((producto) => producto._cat === ic)
       .map((producto) => {
@@ -420,7 +703,7 @@ function dibujarParaImprimir() {
       <div class="titulo-impresion">
         <span class="emblema">${icono(categoria.icono)}</span>
         <h2>${escapar(categoria.nombre)}</h2>
-        <span class="meta">${categoria.productos.length} productos${
+        <span class="meta">${cuantos(ic)} productos${
           categoria.proveedor && categoria.proveedor !== categoria.nombre
             ? '  ·  ' + escapar(categoria.proveedor) : ''}</span>
       </div>
@@ -433,17 +716,17 @@ function dibujarParaImprimir() {
     </section>`;
   }).join('');
 
-  const indice = DATOS.categorias.map((categoria) =>
+  const indice = categorias().map((categoria, ic) =>
     `<li><span class="emblema">${icono(categoria.icono)}</span>
      <span class="nombre">${escapar(categoria.nombre)}</span>
-     <span class="cuenta">${categoria.productos.length}</span></li>`).join('');
+     <span class="cuenta">${cuantos(ic)}</span></li>`).join('');
 
   return `
     <div class="portada-impresion">
       ${DATOS.empresa ? `<p class="empresa">${escapar(DATOS.empresa)}</p>` : ''}
       <h1>${escapar(DATOS.titulo)}</h1>
       ${DATOS.subtitulo ? `<p class="lema">${escapar(DATOS.subtitulo)}</p>` : ''}
-      <p class="cifras-impresion">${PRODUCTOS.length} productos · ${DATOS.categorias.length} categorías · ${DATOS.fecha}</p>
+      <p class="cifras-impresion">${PRODUCTOS.length} productos · ${categorias().length} categorías · ${DATOS.fecha}</p>
     </div>
     <section class="bloque-impresion indice-impresion">
       <h2>Índice de categorías</h2>
@@ -474,7 +757,7 @@ const ENCABEZADOS = ['Categoría', 'Proveedor', 'Código', 'Modelo',
 function filasParaExportar() {
   return PRODUCTOS.map((producto) => {
     const p = vigente(producto);
-    const categoria = DATOS.categorias[producto._cat];
+    const categoria = categorias()[producto._cat];
     return [
       categoria.nombre,
       categoria.proveedor || '',
@@ -542,6 +825,10 @@ nodos.exportar.addEventListener('click', async () => {
 
 /* --- Arranque ----------------------------------------------------------- */
 
+const ICONO_PAPELERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>';
+const ICONO_MAS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+
 cargarCambios();
+indexar();
 actualizarCifras();
 dibujar();

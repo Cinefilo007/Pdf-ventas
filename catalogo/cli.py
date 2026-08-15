@@ -165,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             empresa=args.empresa,
             subtitulo=args.subtitulo,
             fecha=date.today(),
+            alias=_cargar_alias(Path(args.alias)),
         )
 
     if "pdf" in args.formato:

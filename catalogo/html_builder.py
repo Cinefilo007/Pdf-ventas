@@ -65,14 +65,12 @@ def _incrustar(ruta: str) -> Optional[str]:
 
 def _datos(categorias: Sequence[Categoria], incrustar_imagenes: bool) -> dict:
     """Arma la estructura que consume la aplicación."""
-    usados: dict[str, str] = {}
     salida = []
 
     for categoria in categorias:
         icono = iconos.clasificar(
             categoria.nombre, [p.descripcion for p in categoria.productos]
         )
-        usados[icono.clave] = iconos.svg(icono)
 
         salida.append({
             "nombre": categoria.nombre,
@@ -92,7 +90,8 @@ def _datos(categorias: Sequence[Categoria], incrustar_imagenes: bool) -> dict:
             ],
         })
 
-    return {"categorias": salida, "iconos": usados}
+    tabla = iconos.tabla_para_web()
+    return {"categorias": salida, "iconos": tabla["svg"], "clasificador": tabla}
 
 
 def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
@@ -101,6 +100,7 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
                    subtitulo: str = "",
                    fecha: Optional[date] = None,
                    incrustar_imagenes: bool = True,
+                   alias: Optional[dict[str, str]] = None,
                    fragmento: bool = False) -> Path:
     """Genera la aplicación del catálogo en un único archivo .html.
 
@@ -115,6 +115,9 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
     datos["empresa"] = empresa
     datos["subtitulo"] = subtitulo
     datos["fecha"] = fecha.strftime("%d/%m/%Y")
+    # Los mismos renombres que aplica el generador, para que un Excel importado
+    # desde la aplicación agrupe igual que el catálogo de partida.
+    datos["alias"] = {k.upper(): v for k, v in (alias or {}).items()}
 
     cuerpo = f"""<div class="envoltura">
 
@@ -125,6 +128,10 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
     {f'<p class="lema">{_escapar(subtitulo)}</p>' if subtitulo else ''}
   </div>
   <div class="acciones">
+    <button class="boton" id="importar" type="button"
+            title="Cargar una lista de precios nueva del distribuidor">
+      {_SUBIDA}<span>Importar Excel</span>
+    </button>
     <button class="boton" id="alternar-edicion" type="button">
       {_LAPIZ}<span>Editar</span>
     </button>
@@ -166,8 +173,8 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
 <footer class="pie">
   {_escapar(empresa or titulo)} · {total} productos en {len(datos['categorias'])} categorías ·
   Generado el {fecha.strftime('%d/%m/%Y')}<br>
-  Los cambios que haga se guardan en este dispositivo. Use «Exportar a Excel»
-  para conservarlos fuera del navegador.
+  Los cambios que haga se guardan en este dispositivo. Use «Exportar a PDF» o
+  «Excel» para conservarlos fuera del navegador.
 </footer>
 
 </div>
@@ -177,6 +184,8 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
 
 <script>const DATOS = {_json_para_script(datos)};</script>
 <script>{_leer('xlsx.js')}</script>
+<script>{_leer('xlsx_lector.js')}</script>
+<script>{_leer('parser.js')}</script>
 <script>{_leer('app.js')}</script>"""
 
     estilo = f"<style>{_leer('estilo.css')}</style>"
@@ -207,6 +216,11 @@ _LAPIZ = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wid
           'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
           '<path d="M12 20h9"/>'
           '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>')
+
+_SUBIDA = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
+           'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+           '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+           '<path d="M7 8l5-5 5 5M12 3v12"/></svg>')
 
 _HOJA = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'

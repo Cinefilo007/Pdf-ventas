@@ -269,6 +269,21 @@ def clasificar(nombre: str, descripciones: Iterable[str] = ()) -> Icono:
     return _POR_CLAVE[mejor]
 
 
+def tabla_para_web() -> dict:
+    """Todo lo que la aplicación necesita para clasificar por su cuenta.
+
+    Al importar un Excel nuevo pueden aparecer categorías que no existían, y el
+    navegador tiene que poder asignarles icono sin volver a Python.
+    """
+    return {
+        "svg": {icono.clave: svg(icono) for icono in ICONOS},
+        "etiquetas": {icono.clave: icono.etiqueta for icono in ICONOS},
+        "pistas": [[clave, list(palabras)] for clave, palabras in _PISTAS],
+        "peso_nombre": _PESO_NOMBRE,
+        "reserva": "caja",
+    }
+
+
 def svg(icono: Icono, tamano: int = 22, trazo: float = 1.6,
         clase: str = "icono") -> str:
     """Devuelve el icono como etiqueta ``<svg>`` lista para incrustar."""

@@ -39,8 +39,13 @@ para verlo sin instalar nada, use el `.html` o el `.pdf`.
   24 para no dejar al cliente haciendo scroll entre 658 productos.
 - **Buscador** por nombre, código o modelo.
 - **Modo edición**: corregir la descripción, el código, el modelo o la cantidad
-  por bulto, y poner la foto desde la galería o la cámara del dispositivo. Los
-  cambios se guardan en el navegador; el archivo original nunca se toca.
+  por bulto, y poner la foto desde la galería o la cámara del dispositivo.
+  También **añadir productos nuevos** y **eliminarlos**, con opción de deshacer.
+  Los cambios se guardan en el navegador; el archivo original nunca se toca.
+- **Importar Excel**: cuando el distribuidor manda una lista nueva, se carga
+  desde la propia página. Reconoce tanto el volcado del distribuidor como el
+  Excel que exporta el propio catálogo, y dice cuántos productos entraron y
+  cuántos ya no están. Las fotos puestas a mano se recuperan por código.
 - **Exportar a PDF** (por el diálogo de impresión, eligiendo «Guardar como
   PDF») y **exportar a hoja de cálculo** con los cambios ya aplicados.
 
@@ -124,7 +129,7 @@ edite `configuracion/categorias.json` sin tocar el Excel:
 | `catalogo/imagenes.py` | términos de búsqueda con Gemini, descarga y caché |
 | `catalogo/docx_builder.py` | maquetación del .docx |
 | `catalogo/html_builder.py` | ensamblado de la aplicación web |
-| `catalogo/web/` | hoja de estilo, aplicación y generador de .xlsx del navegador |
+| `catalogo/web/` | la aplicación: estilo, lógica, lector y generador de .xlsx |
 | `catalogo/iconos.py` | iconos de categoría, en SVG para la web y en PNG para el .docx |
 | `catalogo/pdf.py` | conversión a PDF con LibreOffice |
 | `catalogo/google_drive.py` | subida y conversión a Google Docs |
@@ -144,6 +149,11 @@ cantidad por bulto.
 Como verificación, en las 658 filas reconocidas se cumple
 `precio_bulto = precio_unitario × cantidad_bulto`, lo que confirma que las
 columnas se asignaron correctamente en todas.
+
+Ese mismo criterio está portado a `catalogo/web/parser.js`, que es lo que
+permite importar un Excel nuevo desde la página sin volver a ejecutar nada.
+**Si se cambia uno, hay que cambiar el otro**; sobre el archivo de ejemplo los
+dos dan el mismo resultado: 658 productos en 36 categorías.
 
 ## Pruebas
 

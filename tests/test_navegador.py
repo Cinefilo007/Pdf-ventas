@@ -68,16 +68,23 @@ def navegador():
 
 @pytest.fixture
 def pagina(navegador, pagina_url):
+    """Abre el catálogo y, al terminar, exige que no haya fallado nada en JS.
+
+    Un test que provoque un error a propósito lo declara con
+    ``pagina.tolerar_errores = True``.
+    """
     contexto = navegador.new_context(viewport={"width": 1000, "height": 900},
                                      accept_downloads=True)
     hoja = contexto.new_page()
     fallos: list[str] = []
     hoja.on("pageerror", lambda e: fallos.append(str(e)))
     hoja.on("console", lambda m: fallos.append(m.text) if m.type == "error" else None)
+    hoja.tolerar_errores = False
     hoja.goto(pagina_url)
     hoja.wait_for_selector(".categoria")
     yield hoja
-    assert not fallos, f"errores de JavaScript: {fallos}"
+    if not hoja.tolerar_errores:
+        assert not fallos, f"errores de JavaScript: {fallos}"
     contexto.close()
 
 
@@ -194,3 +201,139 @@ class TestExportacion:
         assert filas == 65
         assert pagina.eval_on_selector_all("#impresion .bloque-impresion",
                                            "e => e.length") == 3  # índice + 2
+
+
+@pytest.fixture
+def excel_distribuidor(tmp_path):
+    """Un Excel con la forma caótica del volcado del distribuidor."""
+    openpyxl = pytest.importorskip("openpyxl")
+
+    libro = openpyxl.Workbook()
+    hoja = libro.active
+    hoja.append(["Cambio     Codigo", "Modelo", "Cantidad Bulto", "Descripción",
+                 "Stock", "Precio Unit\nDetal US $"])
+    hoja.append(["ALIMENTOS ACME C.A.\nACME", None, None, None, None, None])
+    hoja.append(["Cambio", "Codigo", "Modelo", "Descripción", "Stock", "Precio"])
+    # Código con ceros delante, guardado como número: tiene que leerse como 55.
+    hoja.append([55, "ACME_001", 12, "SALSA DE TOMATE 400G", 30, 1.5])
+    hoja.append([56, "ACME_002            24", "GALLETA MARIA 200G", 12, 0.9, None])
+    hoja.append(["OTRA MARCA", None, None, None, None, None])
+    hoja.append([57, "OM_1", 6, "JABON AZUL 250G", 8, 2.25])
+
+    destino = tmp_path / "distribuidor.xlsx"
+    libro.save(destino)
+    return str(destino)
+
+
+class TestImportacion:
+    def test_lee_un_excel_del_distribuidor(self, pagina, excel_distribuidor):
+        with pagina.expect_file_chooser() as selector:
+            pagina.click("#importar")
+        selector.value.set_files(excel_distribuidor)
+        pagina.wait_for_timeout(1200)
+
+        assert pagina.evaluate("PRODUCTOS.length") == 3
+        assert pagina.evaluate("categorias().length") == 2
+
+    def test_los_codigos_pierden_los_ceros_de_relleno(self, pagina, excel_distribuidor):
+        # Excel guarda «0055» como el número 55; leerlo como texto daría un
+        # código distinto al del catálogo y rompería el emparejamiento.
+        with pagina.expect_file_chooser() as selector:
+            pagina.click("#importar")
+        selector.value.set_files(excel_distribuidor)
+        pagina.wait_for_timeout(1200)
+
+        codigos = pagina.evaluate("PRODUCTOS.map(p => p.codigo)")
+        assert "55" in codigos
+
+    def test_la_categoria_importada_recibe_icono(self, pagina, excel_distribuidor):
+        with pagina.expect_file_chooser() as selector:
+            pagina.click("#importar")
+        selector.value.set_files(excel_distribuidor)
+        pagina.wait_for_timeout(1200)
+
+        for categoria in pagina.evaluate("categorias()"):
+            assert categoria["icono"]
+            assert categoria["familia"]
+
+    def test_la_importacion_sobrevive_a_recargar(self, pagina, excel_distribuidor):
+        with pagina.expect_file_chooser() as selector:
+            pagina.click("#importar")
+        selector.value.set_files(excel_distribuidor)
+        pagina.wait_for_timeout(1200)
+
+        pagina.reload()
+        pagina.wait_for_selector(".categoria")
+        assert pagina.evaluate("PRODUCTOS.length") == 3
+
+    def test_un_archivo_que_no_es_excel_avisa_sin_romper(self, pagina, tmp_path):
+        pagina.tolerar_errores = True   # el fallo se registra en consola aposta
+        basura = tmp_path / "cualquier.xlsx"
+        basura.write_bytes(b"esto no es un libro de Excel")
+
+        with pagina.expect_file_chooser() as selector:
+            pagina.click("#importar")
+        selector.value.set_files(str(basura))
+        pagina.wait_for_timeout(900)
+
+        assert pagina.inner_text("#aviso")
+        assert pagina.evaluate("PRODUCTOS.length") == 65   # el catálogo sigue
+
+
+class TestAltaYBaja:
+    def _abrir_dove(self, pagina):
+        pagina.click("text=DOVE")
+        pagina.wait_for_selector(".articulo")
+
+    def test_anadir_crea_el_producto_en_su_categoria(self, pagina):
+        self._abrir_dove(pagina)
+        assert pagina.evaluate("PRODUCTOS.filter(p => p._cat === 1).length") == 5
+
+        pagina.click("[data-anadir]")
+        pagina.wait_for_timeout(400)
+        assert pagina.evaluate("PRODUCTOS.filter(p => p._cat === 1).length") == 6
+
+    def test_el_producto_nuevo_se_puede_escribir_y_persiste(self, pagina):
+        self._abrir_dove(pagina)
+        pagina.click("[data-anadir]")
+        pagina.wait_for_selector("input[data-campo='descripcion'][data-id^='n']")
+        pagina.fill("input[data-campo='descripcion'][data-id^='n']", "JABON RECIEN LLEGADO")
+        pagina.wait_for_timeout(300)
+
+        pagina.reload()
+        pagina.wait_for_selector(".categoria")
+        pagina.fill("#buscar", "RECIEN LLEGADO")
+        pagina.wait_for_timeout(400)
+        assert "JABON RECIEN LLEGADO" in pagina.inner_text("#contenido")
+
+    def test_eliminar_quita_el_producto(self, pagina):
+        self._abrir_dove(pagina)
+        pagina.click("#alternar-edicion")
+        pagina.wait_for_selector("[data-borrar]")
+        pagina.query_selector_all("[data-borrar]")[0].click()
+        pagina.wait_for_timeout(400)
+        assert pagina.evaluate("PRODUCTOS.filter(p => p._cat === 1).length") == 4
+
+    def test_se_puede_deshacer_un_borrado(self, pagina):
+        self._abrir_dove(pagina)
+        pagina.click("#alternar-edicion")
+        pagina.wait_for_selector("[data-borrar]")
+        pagina.query_selector_all("[data-borrar]")[0].click()
+        pagina.wait_for_selector("#aviso button")
+        pagina.click("#aviso button")
+        pagina.wait_for_timeout(400)
+        assert pagina.evaluate("PRODUCTOS.filter(p => p._cat === 1).length") == 5
+
+    def test_lo_eliminado_no_vuelve_al_exportar(self, pagina):
+        self._abrir_dove(pagina)
+        pagina.click("#alternar-edicion")
+        pagina.wait_for_selector("[data-borrar]")
+        pagina.query_selector_all("[data-borrar]")[0].click()
+        pagina.wait_for_timeout(400)
+        pagina.click("#alternar-edicion")
+
+        filas = pagina.evaluate(
+            "document.getElementById('impresion').innerHTML = dibujarParaImprimir();"
+            "document.querySelectorAll('#impresion tbody tr').length"
+        )
+        assert filas == 64
