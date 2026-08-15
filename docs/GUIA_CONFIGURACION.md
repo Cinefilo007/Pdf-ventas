@@ -73,6 +73,49 @@ python -m catalogo --imagenes
 
 ---
 
+## 1.5 Dar las claves a la persona encargada
+
+Si quiere que otra persona complete las fotos sin tocar el código, no hace falta
+que instale nada: **el propio catálogo en .html trae la búsqueda incorporada**.
+
+1. Envíele el archivo `Catalogo.html`.
+2. Dígale que abra **«Fotos y claves»** en la parte de arriba.
+3. Que pegue ahí la clave de búsqueda, el ID del motor y, si la tiene, la de
+   Gemini, y pulse **Guardar**.
+4. **Empezar búsqueda** recorre los productos sin foto y las va poniendo. Se
+   puede cancelar en cualquier momento y retomar después.
+5. Las que no queden bien se cambian a mano con **Editar › Cambiar**.
+
+Las claves se guardan **sólo en el dispositivo de esa persona**. No viajan
+dentro del PDF ni del Excel que exporte, ni quedan grabadas en el archivo
+`.html` que usted le mandó.
+
+### Antes de entregar una clave
+
+Restrinja la clave en Google Cloud para que no pueda usarse en otro sitio:
+
+- *Credenciales › su clave › Restricciones de API*: permita **solo** «Custom
+  Search API» (y «Generative Language API» si entrega también la de Gemini).
+- En *Cuotas*, ponga un tope diario de consultas. Así un error o un mal uso no
+  se lleva por delante su facturación.
+- Si la persona deja el puesto, borre esa clave y cree otra: el catálogo seguirá
+  funcionando, sólo dejará de buscar fotos nuevas.
+
+### Una limitación de buscar desde el navegador
+
+El script de Python descarga cualquier foto que encuentre. El navegador no
+siempre puede: muchos sitios no autorizan que una página ajena lea sus
+imágenes. En esos casos el catálogo prueba con la miniatura que sirve el propio
+Google, que sí lo permite y basta para el tamaño al que se imprime; si tampoco
+se puede, el producto se cuenta aparte («no se dejaron descargar») y queda para
+ponerle la foto a mano.
+
+Por eso, **para la primera carga masiva de las 658 fotos conviene usar el script
+de Python** (`python -m catalogo --imagenes`), que no tiene esa restricción, y
+dejar la búsqueda desde la página para ir completando los que falten.
+
+---
+
 ## 2. Publicar en Google Drive
 
 ### Opción A — cuenta personal (la más sencilla)

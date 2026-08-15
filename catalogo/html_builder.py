@@ -128,6 +128,10 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
     {f'<p class="lema">{_escapar(subtitulo)}</p>' if subtitulo else ''}
   </div>
   <div class="acciones">
+    <button class="boton" id="abrir-ajustes" type="button"
+            title="Credenciales y búsqueda automática de fotos">
+      {_ENGRANAJE}<span>Fotos y claves</span>
+    </button>
     <button class="boton" id="importar" type="button"
             title="Cargar una lista de precios nueva del distribuidor">
       {_SUBIDA}<span>Importar Excel</span>
@@ -179,10 +183,89 @@ def construir_html(categorias: Sequence[Categoria], destino: str | Path, *,
 
 </div>
 
+<dialog class="modal" id="ajustes" aria-labelledby="titulo-ajustes">
+  <form method="dialog" class="modal-caja">
+    <header class="modal-cabecera">
+      <h2 id="titulo-ajustes">Fotos automáticas</h2>
+      <button class="cerrar" id="cerrar-ajustes" type="button" aria-label="Cerrar">×</button>
+    </header>
+
+    <div class="modal-cuerpo">
+      <p class="explicacion">
+        Con estas credenciales el catálogo busca solo las fotos de los productos.
+        Se guardan <b>únicamente en este dispositivo</b>: no viajan dentro del PDF
+        ni del Excel que exporte, ni se comparten con nadie más.
+      </p>
+
+      <label class="campo-ajuste">
+        <span>Clave de Google Programmable Search</span>
+        <input id="clave-busqueda" type="password" autocomplete="off" spellcheck="false"
+               placeholder="AIza…">
+        <small>Es la que encuentra las fotos. Obligatoria.</small>
+      </label>
+
+      <label class="campo-ajuste">
+        <span>ID del motor de búsqueda (cx)</span>
+        <input id="motor-busqueda" type="text" autocomplete="off" spellcheck="false"
+               placeholder="a1b2c3d4e5f6g7h8i">
+        <small>El buscador de imágenes que creó en Programmable Search. Obligatorio.</small>
+      </label>
+
+      <label class="campo-ajuste">
+        <span>Clave de Gemini <em>(opcional)</em></span>
+        <input id="clave-gemini" type="password" autocomplete="off" spellcheck="false"
+               placeholder="AIza…">
+        <small>Traduce «COL. POUCH MANZANA 100G» a un texto que encuentre la foto.
+        Sin ella se busca con la descripción tal cual y se acierta menos.</small>
+      </label>
+
+      <p class="estado-claves" id="estado-claves"></p>
+
+      <div class="modal-acciones">
+        <button class="boton" id="borrar-claves" type="button">Borrar claves</button>
+        <button class="boton primario" id="guardar-ajustes" type="button">Guardar</button>
+      </div>
+
+      <hr class="separador">
+
+      <h3>Buscar fotos ahora</h3>
+      <label class="casilla">
+        <input id="solo-faltantes" type="checkbox" checked>
+        <span>Sólo los productos que aún no tienen foto</span>
+      </label>
+
+      <div class="modal-acciones">
+        <button class="boton primario" id="buscar-fotos" type="button" disabled>
+          Empezar búsqueda
+        </button>
+        <button class="boton" id="cancelar-busqueda" type="button" hidden>Cancelar</button>
+      </div>
+
+      <div class="progreso" id="progreso" hidden>
+        <div class="riel" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="barra" id="barra-progreso"></div>
+        </div>
+        <p class="detalle" id="detalle-progreso"></p>
+      </div>
+
+      <p class="nota-limite">
+        Las fotos se guardan en este dispositivo y pueden corregirse a mano
+        después, con «Editar» › «Cambiar». Algunos sitios no permiten que un
+        navegador descargue sus imágenes; esos productos se cuentan aparte y
+        quedan para poner a mano.
+      </p>
+
+      <p class="espacio" id="espacio"></p>
+    </div>
+  </form>
+</dialog>
+
 <div class="aviso" id="aviso" role="status" aria-live="polite"></div>
 <div id="impresion" aria-hidden="true"></div>
 
 <script>const DATOS = {_json_para_script(datos)};</script>
+<script>{_leer('almacen.js')}</script>
+<script>{_leer('fotos.js')}</script>
 <script>{_leer('xlsx.js')}</script>
 <script>{_leer('xlsx_lector.js')}</script>
 <script>{_leer('parser.js')}</script>
@@ -216,6 +299,17 @@ _LAPIZ = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wid
           'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
           '<path d="M12 20h9"/>'
           '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>')
+
+_ENGRANAJE = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
+              'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+              '<circle cx="12" cy="12" r="3.2"/>'
+              '<path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 '
+              '1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 '
+              '2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 '
+              '0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 '
+              '1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 '
+              '1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 '
+              '0 0-1.5 1z"/></svg>')
 
 _SUBIDA = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'

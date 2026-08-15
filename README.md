@@ -46,8 +46,17 @@ para verlo sin instalar nada, use el `.html` o el `.pdf`.
   desde la propia página. Reconoce tanto el volcado del distribuidor como el
   Excel que exporta el propio catálogo, y dice cuántos productos entraron y
   cuántos ya no están. Las fotos puestas a mano se recuperan por código.
+- **Buscar fotos automáticamente** desde la propia página: el encargado pega
+  sus claves de Google en «Fotos y claves» y el catálogo completa lo que falta,
+  con barra de progreso y posibilidad de cancelar. Las claves se guardan sólo en
+  su dispositivo y no viajan dentro de lo que exporte.
 - **Exportar a PDF** (por el diálogo de impresión, eligiendo «Guardar como
   PDF») y **exportar a hoja de cálculo** con los cambios ya aplicados.
+
+Todo lo editado se guarda en **IndexedDB**, no en `localStorage`: las fotos
+ocupan demasiado para los ~5 MB de este último, y en IndexedDB caben cientos de
+MB. Al abrir un catálogo guardado con la versión anterior, las fotos se migran
+solas.
 
 > Los enlaces internos del PDF dependen del visor: bastantes lectores de tablet
 > ignoran ese tipo de enlace. Por eso el índice lleva también el número de
@@ -129,7 +138,7 @@ edite `configuracion/categorias.json` sin tocar el Excel:
 | `catalogo/imagenes.py` | términos de búsqueda con Gemini, descarga y caché |
 | `catalogo/docx_builder.py` | maquetación del .docx |
 | `catalogo/html_builder.py` | ensamblado de la aplicación web |
-| `catalogo/web/` | la aplicación: estilo, lógica, lector y generador de .xlsx |
+| `catalogo/web/` | la aplicación: estilo, lógica, almacenamiento, búsqueda de fotos y lectura/escritura de .xlsx |
 | `catalogo/iconos.py` | iconos de categoría, en SVG para la web y en PNG para el .docx |
 | `catalogo/pdf.py` | conversión a PDF con LibreOffice |
 | `catalogo/google_drive.py` | subida y conversión a Google Docs |

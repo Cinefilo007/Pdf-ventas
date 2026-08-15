@@ -12,6 +12,7 @@ Necesitan Playwright con Chromium; si no está, se saltan.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -337,3 +338,188 @@ class TestAltaYBaja:
             "document.querySelectorAll('#impresion tbody tr').length"
         )
         assert filas == 64
+
+
+class TestAlmacenamiento:
+    def test_usa_indexeddb_cuando_esta_disponible(self, pagina):
+        # localStorage son ~5 MB: no caben cientos de fotos de producto.
+        assert pagina.evaluate("almacen.usaIndexedDb") is True
+
+    def test_la_foto_sobrevive_a_recargar(self, pagina):
+        pagina.click("text=DOVE")
+        pagina.wait_for_selector(".articulo")
+        identificador = pagina.evaluate("PRODUCTOS.find(p => p._cat === 1)._id")
+
+        pagina.evaluate("""async (id) => {
+            const lienzo = document.createElement('canvas');
+            lienzo.width = 80; lienzo.height = 80;
+            lienzo.getContext('2d').fillRect(0, 0, 80, 80);
+            await guardarFoto(id, lienzo.toDataURL('image/jpeg', 0.7));
+        }""", identificador)
+        pagina.wait_for_timeout(400)
+
+        pagina.reload()
+        pagina.wait_for_selector(".categoria")
+        pagina.wait_for_timeout(500)
+        assert pagina.evaluate("estado.fotos.size") == 1
+
+        pagina.click("text=DOVE")
+        pagina.wait_for_selector(".articulo")
+        assert pagina.eval_on_selector_all(".foto img", "e => e.length") == 1
+
+    def test_la_foto_se_va_con_el_producto_y_vuelve_al_deshacer(self, pagina):
+        pagina.click("text=DOVE")
+        pagina.wait_for_selector(".articulo")
+        identificador = pagina.evaluate("PRODUCTOS.find(p => p._cat === 1)._id")
+        pagina.evaluate("""async (id) => {
+            const lienzo = document.createElement('canvas');
+            lienzo.width = 80; lienzo.height = 80;
+            lienzo.getContext('2d').fillRect(0, 0, 80, 80);
+            await guardarFoto(id, lienzo.toDataURL('image/jpeg', 0.7));
+        }""", identificador)
+        pagina.wait_for_timeout(300)
+
+        pagina.evaluate("(id) => eliminarProducto(id)", identificador)
+        pagina.wait_for_timeout(300)
+        assert pagina.evaluate("estado.fotos.size") == 0
+
+        pagina.click("#aviso button")
+        pagina.wait_for_timeout(400)
+        assert pagina.evaluate("estado.fotos.size") == 1
+
+
+class TestCredenciales:
+    def test_sin_claves_no_se_puede_lanzar_la_busqueda(self, pagina):
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        assert pagina.evaluate("document.getElementById('buscar-fotos').disabled") is True
+        assert "Faltan las claves" in pagina.inner_text("#estado-claves")
+
+    def test_guardar_las_claves_habilita_la_busqueda(self, pagina):
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.fill("#clave-busqueda", "clave-de-prueba")
+        pagina.fill("#motor-busqueda", "cx-de-prueba")
+        pagina.click("#guardar-ajustes")
+        pagina.wait_for_timeout(400)
+
+        assert pagina.evaluate("document.getElementById('buscar-fotos').disabled") is False
+        assert "Listo para buscar" in pagina.inner_text("#estado-claves")
+
+    def test_las_claves_sobreviven_a_recargar_y_se_pueden_borrar(self, pagina):
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.fill("#clave-busqueda", "clave-de-prueba")
+        pagina.fill("#motor-busqueda", "cx-de-prueba")
+        pagina.click("#guardar-ajustes")
+        pagina.wait_for_timeout(400)
+
+        pagina.reload()
+        pagina.wait_for_selector(".categoria")
+        pagina.wait_for_timeout(400)
+        assert pagina.evaluate("estado.ajustes.busquedaClave") == "clave-de-prueba"
+
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.click("#borrar-claves")
+        pagina.wait_for_timeout(400)
+        assert not pagina.evaluate("estado.ajustes.busquedaClave")
+
+    def test_las_claves_no_viajan_en_el_catalogo(self, pagina, pagina_url):
+        # Quien reciba el archivo no debe heredar las credenciales de nadie: las
+        # claves viven en el navegador, nunca dentro del documento.
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.fill("#clave-busqueda", "SECRETO-QUE-NO-DEBE-SALIR")
+        pagina.click("#guardar-ajustes")
+        pagina.wait_for_timeout(400)
+
+        contenido = Path(pagina_url.replace("file://", "")).read_text(encoding="utf-8")
+        assert "SECRETO-QUE-NO-DEBE-SALIR" not in contenido
+        # Y los campos del formulario salen siempre vacíos.
+        for campo in ("clave-busqueda", "motor-busqueda", "clave-gemini"):
+            marcado = re.search(rf'id="{campo}"[^>]*>', contenido).group(0)
+            assert "value=" not in marcado, marcado
+
+
+class TestBusquedaDeFotos:
+    """Se simulan las respuestas de Google: probar con claves reales gastaría
+    cuota y ataría el resultado a lo que devuelva el buscador ese día."""
+
+    @staticmethod
+    def _simular(pagina, *, imagen_accesible=True, resultados=True):
+        import base64 as b64
+        # PNG rojo de 100×100, suficiente para pasar el mínimo de tamaño.
+        png = b64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAAWklEQVR4nO3BAQ0AAADCoPdP"
+            "bQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            "AAAAAAAAAAAAAAAAAAAAvBtPoAABJ2Y0dwAAAABJRU5ErkJggg=="
+        )
+        pagina.route("**/generativelanguage.googleapis.com/**", lambda ruta: ruta.fulfill(
+            status=200, content_type="application/json",
+            body='{"candidates":[{"content":{"parts":[{"text":"[]"}]}}]}'))
+
+        cuerpo = ('{"items":[{"link":"https://foto.example/f.png",'
+                  '"image":{"thumbnailLink":"https://foto.example/m.png"}}]}') if resultados else '{}'
+        pagina.route("**/www.googleapis.com/customsearch/**", lambda ruta: ruta.fulfill(
+            status=200, content_type="application/json", body=cuerpo))
+
+        if imagen_accesible:
+            pagina.route("**/foto.example/**", lambda ruta: ruta.fulfill(
+                status=200, content_type="image/png", body=png,
+                headers={"Access-Control-Allow-Origin": "*"}))
+        else:
+            pagina.route("**/foto.example/**", lambda ruta: ruta.abort())
+
+    @staticmethod
+    def _lanzar(pagina, cuantos=2):
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.fill("#clave-busqueda", "k")
+        pagina.fill("#motor-busqueda", "cx")
+        pagina.click("#guardar-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.evaluate(f"PRODUCTOS = PRODUCTOS.slice(0, {cuantos})")
+        pagina.click("#buscar-fotos")
+        pagina.wait_for_function(
+            "document.getElementById('detalle-progreso').textContent.includes('añadidas')",
+            timeout=45000,
+        )
+        return pagina.inner_text("#detalle-progreso")
+
+    def test_descarga_y_guarda_las_fotos_encontradas(self, pagina):
+        self._simular(pagina)
+        assert "2 fotos añadidas" in self._lanzar(pagina)
+        assert pagina.evaluate("estado.fotos.size") == 2
+
+    def test_cuenta_aparte_las_que_no_se_dejan_descargar(self, pagina):
+        # Es el caso corriente: el sitio de origen no autoriza la lectura.
+        pagina.tolerar_errores = True   # el navegador registra el fallo de red
+        self._simular(pagina, imagen_accesible=False)
+        detalle = self._lanzar(pagina)
+        assert "0 fotos añadidas" in detalle
+        assert "no se dejaron descargar" in detalle
+        assert pagina.evaluate("estado.fotos.size") == 0
+
+    def test_informa_cuando_la_busqueda_no_encuentra_nada(self, pagina):
+        self._simular(pagina, resultados=False)
+        assert "sin resultados" in self._lanzar(pagina)
+
+    def test_la_busqueda_se_puede_cancelar(self, pagina):
+        self._simular(pagina)
+        pagina.click("#abrir-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.fill("#clave-busqueda", "k")
+        pagina.fill("#motor-busqueda", "cx")
+        pagina.click("#guardar-ajustes")
+        pagina.wait_for_timeout(300)
+        pagina.evaluate("PRODUCTOS = PRODUCTOS.slice(0, 25)")
+        pagina.click("#buscar-fotos")
+        pagina.wait_for_timeout(1200)
+        pagina.click("#cancelar-busqueda")
+        pagina.wait_for_function(
+            "document.getElementById('detalle-progreso').textContent.includes('añadidas')",
+            timeout=45000,
+        )
+        # Si de verdad se cortó, no llegó a las 25.
+        assert pagina.evaluate("estado.fotos.size") < 25

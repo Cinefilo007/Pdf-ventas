@@ -9,7 +9,7 @@
    cambios guardados. */
 
 const POR_PAGINA = 24;
-const CLAVE_GUARDADO = 'catalogo:' + (DATOS.id || 'principal');
+const almacen = crearAlmacen(DATOS.id || 'principal');
 
 const estado = {
   vista: 'categorias',   // 'categorias' | 'productos'
@@ -22,6 +22,9 @@ const estado = {
   nuevos: [],
   //: catálogo cargado desde un Excel, que sustituye al que trae el archivo
   importado: null,
+  //: fotos por id de producto; se guardan aparte porque son lo único pesado
+  fotos: new Map(),
+  ajustes: {},
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -73,41 +76,66 @@ function indexar() {
   }
 }
 
-function cargarCambios() {
-  try {
-    const guardado = JSON.parse(localStorage.getItem(CLAVE_GUARDADO) || '{}');
+async function cargarCambios() {
+  const guardado = await almacen.leerEstado();
+  if (guardado) {
     estado.cambios = guardado.cambios || {};
     estado.eliminados = guardado.eliminados || [];
     estado.nuevos = guardado.nuevos || [];
     estado.importado = guardado.importado || null;
-  } catch (error) {
-    console.warn('No se pudieron leer los cambios guardados:', error);
+
+    // Las versiones anteriores guardaban la foto dentro del propio cambio.
+    for (const [id, cambio] of Object.entries(estado.cambios)) {
+      if (cambio && cambio.imagen) {
+        await almacen.guardarFoto(id, cambio.imagen);
+        delete cambio.imagen;
+        if (!Object.keys(cambio).length) delete estado.cambios[id];
+      }
+    }
   }
+  estado.fotos = await almacen.leerFotos();
+  estado.ajustes = await almacen.leerAjustes();
 }
 
+let guardadoPendiente = null;
+
+/** Guarda el registro de cambios. Se agrupan las escrituras seguidas para no
+    castigar el disco mientras se escribe en un campo. */
 function guardarCambios() {
-  try {
-    localStorage.setItem(CLAVE_GUARDADO, JSON.stringify({
+  clearTimeout(guardadoPendiente);
+  guardadoPendiente = setTimeout(() => {
+    almacen.guardarEstado({
       cambios: estado.cambios,
       eliminados: estado.eliminados,
       nuevos: estado.nuevos,
       importado: estado.importado,
-    }));
-    return true;
-  } catch (error) {
-    // Las fotos en base64 llenan la cuota del navegador antes que el texto.
-    avisar('No hay espacio para guardar más fotos. Exporte el catálogo para no perder los cambios.');
-    return false;
-  }
+    }).then((bien) => {
+      if (!bien) avisar('No se pudieron guardar los cambios en este dispositivo.');
+    });
+  }, 250);
+  return true;
 }
 
-/** Producto con sus ediciones aplicadas encima. */
+async function guardarFoto(id, datos) {
+  estado.fotos.set(id, datos);
+  const bien = await almacen.guardarFoto(id, datos);
+  if (!bien) {
+    estado.fotos.delete(id);
+    avisar('No hay espacio para más fotos en este dispositivo.');
+  }
+  return bien;
+}
+
+/** Producto con sus ediciones y su foto aplicadas encima. */
 function vigente(producto) {
   const cambio = estado.cambios[producto._id];
-  return cambio ? { ...producto, ...cambio } : producto;
+  const base = cambio ? { ...producto, ...cambio } : producto;
+  const foto = estado.fotos.get(producto._id);
+  return foto ? { ...base, imagen: foto } : base;
 }
 
-const fueEditado = (producto) => Boolean(estado.cambios[producto._id]);
+const fueEditado = (producto) =>
+  Boolean(estado.cambios[producto._id]) || estado.fotos.has(producto._id);
 const esNuevo = (producto) => Boolean(producto._nuevo);
 
 function editar(id, campo, valor) {
@@ -183,6 +211,7 @@ function eliminarProducto(id) {
     id,
     nuevo: producto._nuevo ? { ...estado.nuevos.find((p) => p._id === id) } : null,
     cambio: estado.cambios[id] ? { ...estado.cambios[id] } : null,
+    foto: estado.fotos.get(id) || null,
     descripcion: vigente(producto).descripcion,
   };
 
@@ -192,6 +221,7 @@ function eliminarProducto(id) {
     estado.eliminados.push(id);
   }
   delete estado.cambios[id];
+  if (estado.fotos.has(id)) { estado.fotos.delete(id); almacen.borrarFoto(id); }
 
   guardarCambios();
   indexar();
@@ -204,11 +234,12 @@ function eliminarProducto(id) {
 
 function deshacerBorrado() {
   if (!ultimoBorrado) return;
-  const { id, nuevo, cambio } = ultimoBorrado;
+  const { id, nuevo, cambio, foto } = ultimoBorrado;
 
   if (nuevo) estado.nuevos.push(nuevo);
   else estado.eliminados = estado.eliminados.filter((x) => x !== id);
   if (cambio) estado.cambios[id] = cambio;
+  if (foto) guardarFoto(id, foto);
 
   ultimoBorrado = null;
   guardarCambios();
@@ -402,8 +433,9 @@ function dibujar() {
 }
 
 function actualizarCifras() {
-  const tocados = Object.keys(estado.cambios).length
-    + estado.nuevos.length + estado.eliminados.length;
+  // Un producto al que sólo se le cambió la foto también cuenta como tocado.
+  const conCambio = new Set([...Object.keys(estado.cambios), ...estado.fotos.keys()]);
+  const tocados = conCambio.size + estado.nuevos.length + estado.eliminados.length;
   nodos.cifraProductos.textContent = tocados
     ? `${PRODUCTOS.length} · ${tocados} con cambios`
     : PRODUCTOS.length;
@@ -529,9 +561,10 @@ function elegirFoto(id) {
   selector.value = '';
   selector.onchange = () => {
     const archivo = selector.files && selector.files[0];
-    if (archivo) reducirImagen(archivo, 620).then((datos) => {
-      editar(id, 'imagen', datos);
+    if (archivo) reducirImagen(archivo, 620).then(async (datos) => {
+      await guardarFoto(id, datos);
       dibujar();
+      actualizarCifras();
       avisar('Foto actualizada');
     }).catch(() => avisar('No se pudo leer esa imagen'));
   };
@@ -617,18 +650,8 @@ async function importarExcel(archivo) {
     categoria.familia = familia.etiqueta;
   }
 
-  // Las fotos puestas a mano se recuperan por código, que es lo único estable
-  // entre una lista y la siguiente.
-  const fotos = new Map();
-  for (const producto of PRODUCTOS) {
-    const actual = vigente(producto);
-    if (actual.imagen && producto.codigo) fotos.set(producto.codigo, actual.imagen);
-  }
-  for (const categoria of nuevas) {
-    for (const producto of categoria.productos) {
-      if (fotos.has(producto.codigo)) producto.imagen = fotos.get(producto.codigo);
-    }
-  }
+  // Las fotos guardadas se conservan solas: su clave se deriva del código, que
+  // es lo único estable entre una lista y la siguiente.
 
   const antes = PRODUCTOS.length;
   const codigosAntes = new Set(PRODUCTOS.map((p) => p.codigo).filter(Boolean));
@@ -828,7 +851,138 @@ nodos.exportar.addEventListener('click', async () => {
 const ICONO_PAPELERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>';
 const ICONO_MAS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
-cargarCambios();
-indexar();
-actualizarCifras();
-dibujar();
+async function arrancar() {
+  await cargarCambios();
+  indexar();
+  actualizarCifras();
+  dibujar();
+  sincronizarAjustes();
+  // Sin esto el navegador puede tirar las fotos al necesitar espacio.
+  if (estado.fotos.size) almacen.pedirPermanencia();
+}
+
+arrancar();
+
+/* --- Credenciales y búsqueda automática de fotos -------------------------
+
+   Las claves se guardan sólo en este dispositivo y nunca viajan dentro del
+   catálogo exportado: quien reciba el PDF o el Excel no las recibe. */
+
+const dialogo = $('#ajustes');
+const campos = {
+  gemini: $('#clave-gemini'),
+  busquedaClave: $('#clave-busqueda'),
+  busquedaCx: $('#motor-busqueda'),
+};
+
+function sincronizarAjustes() {
+  for (const [nombre, campo] of Object.entries(campos)) {
+    if (campo) campo.value = estado.ajustes[nombre] || '';
+  }
+  const listo = Boolean(estado.ajustes.busquedaClave && estado.ajustes.busquedaCx);
+  $('#buscar-fotos').disabled = !listo;
+  $('#estado-claves').textContent = listo
+    ? 'Listo para buscar fotos automáticamente.'
+    : 'Faltan las claves de búsqueda: sin ellas sólo se pueden poner fotos a mano.';
+  $('#estado-claves').classList.toggle('bien', listo);
+}
+
+$('#abrir-ajustes').addEventListener('click', async () => {
+  await mostrarEspacio();
+  sincronizarAjustes();
+  dialogo.showModal();
+});
+
+$('#cerrar-ajustes').addEventListener('click', () => dialogo.close());
+
+$('#guardar-ajustes').addEventListener('click', async () => {
+  for (const [nombre, campo] of Object.entries(campos)) {
+    if (campo) estado.ajustes[nombre] = campo.value.trim();
+  }
+  await almacen.guardarAjustes(estado.ajustes);
+  sincronizarAjustes();
+  avisar('Credenciales guardadas en este dispositivo');
+});
+
+$('#borrar-claves').addEventListener('click', async () => {
+  estado.ajustes = {};
+  await almacen.guardarAjustes({});
+  sincronizarAjustes();
+  avisar('Credenciales borradas de este dispositivo');
+});
+
+async function mostrarEspacio() {
+  const nodo = $('#espacio');
+  const datos = await almacen.espacio();
+  const conFoto = estado.fotos.size;
+
+  if (!datos || !datos.cuota) {
+    nodo.textContent = `${conFoto} fotos guardadas en este dispositivo.`;
+    return;
+  }
+  const mb = (n) => (n / 1048576).toFixed(1);
+  nodo.textContent = `${conFoto} fotos guardadas · ${mb(datos.usado)} MB usados de `
+    + `${mb(datos.cuota)} MB disponibles${almacen.usaIndexedDb ? '' : ' (almacenamiento reducido)'}`;
+}
+
+/* --- Ejecutar la búsqueda ------------------------------------------------ */
+
+let cancelarBusqueda = false;
+
+$('#buscar-fotos').addEventListener('click', async () => {
+  const soloFaltantes = $('#solo-faltantes').checked;
+  const pendientes = PRODUCTOS
+    .filter((producto) => !(soloFaltantes && estado.fotos.has(producto._id)))
+    .map((producto) => ({ producto, categoria: categorias()[producto._cat] }));
+
+  if (!pendientes.length) {
+    avisar('Todos los productos ya tienen foto');
+    return;
+  }
+
+  const panel = $('#progreso');
+  const barra = $('#barra-progreso');
+  const detalle = $('#detalle-progreso');
+  panel.hidden = false;
+  cancelarBusqueda = false;
+  $('#buscar-fotos').disabled = true;
+  $('#cancelar-busqueda').hidden = false;
+
+  const resumen = await buscarFotos(pendientes, estado.ajustes, {
+    seCancelo: () => cancelarBusqueda,
+    alEncontrar: async (id, datos) => { await guardarFoto(id, datos); },
+    alProgresar: (paso) => {
+      const porcentaje = paso.total ? Math.round((paso.hechos / paso.total) * 100) : 0;
+      barra.style.width = `${porcentaje}%`;
+      barra.parentElement.setAttribute('aria-valuenow', String(porcentaje));
+
+      if (paso.fase === 'terminos') {
+        detalle.textContent = `Preparando términos de búsqueda… ${paso.hechos}/${paso.total}`;
+      } else if (paso.fase === 'buscando') {
+        detalle.textContent = `${paso.hechos}/${paso.total} · ${paso.encontradas} encontradas`
+          + (paso.termino ? ` · buscando «${paso.termino}»` : '');
+      } else {
+        detalle.textContent = paso.aviso || 'Terminado';
+      }
+    },
+  });
+
+  $('#buscar-fotos').disabled = false;
+  $('#cancelar-busqueda').hidden = true;
+  await mostrarEspacio();
+  indexar();
+  dibujar();
+  actualizarCifras();
+
+  const partes = [`${resumen.encontradas} fotos añadidas`];
+  if (resumen.sinResultado) partes.push(`${resumen.sinResultado} sin resultados`);
+  if (resumen.bloqueadas) partes.push(`${resumen.bloqueadas} no se dejaron descargar`);
+  if (resumen.errores) partes.push(`${resumen.errores} con error`);
+  detalle.textContent = partes.join(' · ');
+  avisar(partes.join(' · '));
+});
+
+$('#cancelar-busqueda').addEventListener('click', () => {
+  cancelarBusqueda = true;
+  $('#detalle-progreso').textContent = 'Cancelando…';
+});
