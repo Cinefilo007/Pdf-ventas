@@ -1,0 +1,17 @@
+# Lectura de la lista de precios
+openpyxl>=3.1
+
+# Generación del documento
+python-docx>=1.1
+Pillow>=10.0
+
+# Búsqueda y descarga de imágenes (Gemini + Programmable Search)
+requests>=2.31
+
+# Publicación en Google Drive
+google-api-python-client>=2.100
+google-auth>=2.23
+google-auth-oauthlib>=1.1
+
+# Pruebas
+pytest>=7.4

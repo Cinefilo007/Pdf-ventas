@@ -1,0 +1,17 @@
+# Credenciales: nunca deben subirse al repositorio
+.env
+credentials.json
+token.json
+*-service-account.json
+cuenta-servicio.json
+
+# Resultados y caché: se regeneran con `python -m catalogo`
+datos/salida/
+datos/imagenes/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/

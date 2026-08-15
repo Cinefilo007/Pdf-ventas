@@ -1,0 +1,9 @@
+{
+  "_comentario": "Renombra o fusiona categorías sin tocar el Excel. Clave = nombre detectado, valor = nombre a mostrar. Las claves que empiezan por _ se ignoran.",
+  "GALLETA": "MILKA",
+  "ST MORIZT": "ST MORITZ",
+  "GRANOS VICONE, C.A": "GRANOS VICONE",
+  "GALLETAS CARABOBO": "CARABOBO",
+  "KELLOGGS": "KELLOGG'S",
+  "TAPA AMARILLA": "TAPA AMARILLA"
+}
